@@ -16,7 +16,6 @@ import ij.gui.GenericDialog;
 import ij.gui.ImageWindow;
 import ij.gui.Overlay;
 import ij.gui.Roi;
-import ij.process.ColorProcessor;
 import ij.process.ImageConverter;
 import ij.process.ImageProcessor;
 
@@ -170,8 +169,7 @@ public class RGBStackConverter implements PlugIn, DialogListener {
 					ic.convertHSBToRGB();
 					stack2.setPixels(hsbImp.getProcessor().getPixels(), n2);
 				} else {
-					Image img = imp.getImage();
-					stack2.setPixels((new ColorProcessor(img)).getPixels(), n2);
+					stack2.setPixels(imp.getSwtColorProcessor().getPixels(), n2);
 				}
 			}
 		}
@@ -209,7 +207,7 @@ public class RGBStackConverter implements PlugIn, DialogListener {
 		if(imp.getMode() == IJ.COMPOSITE) {
 			ImagePlus imp2 = imp.createImagePlus();
 			imp.updateImage();
-			imp2.setProcessor(title, new ColorProcessor(imp.getImageSwt()));
+			imp2.setProcessor(title, imp.getSwtColorProcessor());
 			// Added by Marcel Boeglin 2013.09.26
 			Overlay overlay = imp.getOverlay();
 			Overlay overlay2 = null;
@@ -230,7 +228,7 @@ public class RGBStackConverter implements PlugIn, DialogListener {
 		int n = imp.getNChannels();
 		for(int i = 1; i <= n; i++) {
 			imp.setPositionWithoutUpdate(i, 1, 1);
-			stack.addSlice(null, new ColorProcessor(imp.getImageSwt()));
+			stack.addSlice(null, imp.getSwtColorProcessor());
 		}
 		imp.setPosition(c, 1, 1);
 		ImagePlus imp2 = imp.createImagePlus();

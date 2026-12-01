@@ -300,25 +300,43 @@ public class StackWindow extends ImageWindow
 	}
 
 	/** Enables or disables the sliders. Used when locking/unlocking an image. */
-	public synchronized void setSlidersEnabled(final boolean b) {
+	public void setSlidersEnabled(final boolean b) {
 
+		slidersEnabled = b;
 		if (ic.isDisposed() == false) {
-			IJ.getInstance();
-			Display.getDefault().syncExec(() -> {
+			/*
+			 * Not waited for in other threads: ImagePlus.lock() and unlock() call it with
+			 * the monitor of the image, and a paint (user interface thread) waits for it.
+			 */
+			inUiThread(() -> {
 
+				boolean b2 = slidersEnabled;
 				if (sliceSelector != null && sliceSelector.isDisposed() == false)
-					sliceSelector.setEnabled(b);
+					sliceSelector.setEnabled(b2);
 				if (cSelector != null && cSelector.isDisposed() == false)
-					cSelector.setEnabled(b);
+					cSelector.setEnabled(b2);
 				if (zSelector != null && zSelector.isDisposed() == false)
-					zSelector.setEnabled(b);
+					zSelector.setEnabled(b2);
 				if (tSelector != null && tSelector.isDisposed() == false)
-					tSelector.setEnabled(b);
+					tSelector.setEnabled(b2);
 				if (animationSelector != null && animationSelector.isDisposed() == false)
-					animationSelector.setEnabled(b);
+					animationSelector.setEnabled(b2);
 
 			});
 		}
+	}
+
+	/* The latest state (the updates may run later) */
+	private volatile boolean slidersEnabled = true;
+
+	/* Directly in the user interface thread, else queued */
+	private static void inUiThread(Runnable r) {
+
+		Display display = Display.getDefault();
+		if (display.getThread() == Thread.currentThread())
+			r.run();
+		else
+			display.asyncExec(r);
 	}
 
 	@Override
@@ -450,13 +468,16 @@ public class StackWindow extends ImageWindow
 		if (hyperStack || zSelector == null || imp == null)
 			return;
 		int stackSize = imp.getStackSize();
-		Display.getDefault().syncExec(() -> {
+		/* Not waited for in other threads (called by setSlice() with the monitor of the image) */
+		inUiThread(() -> {
 
+			ImagePlus imp2 = imp;
+			if (imp2 == null || zSelector == null || zSelector.isDisposed())
+				return;
 			int max = zSelector.getMaximum();
 			if (max != (stackSize + 1))
 				zSelector.setMaximum(stackSize + 1);
-			if (imp != null && zSelector != null)
-				zSelector.setSelection(imp.getCurrentSlice());
+			zSelector.setSelection(imp2.getCurrentSlice());
 
 		});
 	}

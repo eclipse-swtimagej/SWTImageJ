@@ -167,9 +167,27 @@ public class Channels extends PlugInDialog implements PlugIn, SelectionListener 
 		choice.select(index);
 	}
 
+	/* An update is queued */
+	private static final java.util.concurrent.atomic.AtomicBoolean updateQueued = new java.util.concurrent.atomic.AtomicBoolean();
+
+	/*
+	 * From another thread queued (at most one update), not waited for:
+	 * CompositeImage.updateImage() calls it with the lock of the image, and a paint
+	 * (user interface thread) waits for this lock.
+	 */
 	public static void updateChannels() {
 
-		Display.getDefault().syncExec(() -> {
+		if(instance == null)
+			return;
+		Display display = Display.getDefault();
+		if(display.getThread() == Thread.currentThread()) {
+			instance.update();
+			return;
+		}
+		if(!updateQueued.compareAndSet(false, true))
+			return;
+		display.asyncExec(() -> {
+			updateQueued.set(false);
 			if(instance != null)
 				instance.update();
 		});

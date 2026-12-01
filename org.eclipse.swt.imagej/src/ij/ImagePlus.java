@@ -818,9 +818,38 @@ public class ImagePlus implements ImageObserver, Measurements, Cloneable {
 	public BufferedImage getBufferedImage() {
 
 		if(isComposite())
-			return (new ColorProcessor(getImage())).getBufferedImage();
+			return getSwtColorProcessor().getBufferedImage();
 		else
 			return ip.getBufferedImage();
+	}
+
+	/**
+	 * Returns the displayed image as an RGB image (a composite image: the SWT image
+	 * of its active channels at the current position). The SWT image is created and
+	 * read in the user interface thread, thus a repaint doesn't dispose it meanwhile.
+	 */
+	public ColorProcessor getSwtColorProcessor() {
+
+		if(!isComposite())
+			return new ColorProcessor(getImage());
+		return inUiThread(() -> {
+			updateImage();
+			return new ColorProcessor(getSwtImage());
+		});
+	}
+
+	/*
+	 * Runs directly in the user interface thread, else with a syncExec (not if this
+	 * thread holds the monitor of the image: a paint could wait for it).
+	 */
+	<T> T inUiThread(java.util.function.Supplier<T> supplier) {
+
+		Display display = Display.getDefault();
+		if(display.getThread() == Thread.currentThread() || Thread.holdsLock(this))
+			return supplier.get();
+		java.util.concurrent.atomic.AtomicReference<T> result = new java.util.concurrent.atomic.AtomicReference<T>();
+		display.syncExec(() -> result.set(supplier.get()));
+		return result.get();
 	}
 
 	/**
@@ -2666,8 +2695,6 @@ public class ImagePlus implements ImageObserver, Measurements, Cloneable {
 				ContrastAdjuster.update();
 				// IJ.showStatus(n+": min="+ip.getMin()+", max="+ip.getMax());
 			}
-			if(imageType == COLOR_RGB)
-				ContrastAdjuster.update();
 			if(!noUpdateMode)
 				updateAndRepaintWindow();
 			else {

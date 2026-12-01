@@ -121,11 +121,24 @@ public class CompositeImage extends ImagePlus {
 	}
 
 	@Override
+	/*
+	 * The AWT image is only created if it's requested (e.g., by a plugin or to save the
+	 * image), the canvas paints the SWT image. The field img isn't set: else
+	 * updateImage() doesn't update the SWT image.
+	 */
 	public Image getImage() {
 
-		if(img == null)
+		return inUiThread(() -> {
 			updateImage();
-		return img;
+			if(ip == null)
+				return null;
+			if(mode != IJ.COMPOSITE || rgbPixels == null)
+				return ip.createImage();
+			/* A copy: the next update changes rgbPixels */
+			DataBuffer dataBuffer = new DataBufferInt(rgbPixels.clone(), width * height, 0);
+			WritableRaster raster = Raster.createWritableRaster(getRGBSampleModel(), dataBuffer, null);
+			return new BufferedImage(rgbCM, raster, false, null);
+		});
 	}
 
 	@Override
@@ -306,7 +319,7 @@ public class CompositeImage extends ImagePlus {
 			rgbPixels = null;
 			awtImage = null;
 			if(swtImage != null && !swtImage.isDisposed()) {
-				swtImage.dispose();
+				disposeSwt(swtImage);
 				swtImage = null;
 			}
 			if(ip != null) {
@@ -353,7 +366,7 @@ public class CompositeImage extends ImagePlus {
 			rgbRaster = null;
 			rgbImage = null;
 			if(rgbSwtImage != null && !rgbSwtImage.isDisposed()) {
-				rgbSwtImage.dispose();
+				disposeSwt(rgbSwtImage);
 			}
 			rgbSwtImage = null;
 		}
@@ -576,6 +589,21 @@ public class CompositeImage extends ImagePlus {
 		awtImage = rgbImage;
 	}
 
+	/* Disposed in the user interface thread: it may paint this image at the moment */
+	private static void disposeSwt(org.eclipse.swt.graphics.Image image) {
+
+		if(image == null || image.isDisposed())
+			return;
+		Display display = Display.getDefault();
+		if(display.getThread() == Thread.currentThread())
+			image.dispose();
+		else
+			display.asyncExec(() -> {
+				if(!image.isDisposed())
+					image.dispose();
+			});
+	}
+
 	void createImageSwt() {
 
 		/*
@@ -597,14 +625,14 @@ public class CompositeImage extends ImagePlus {
 		// if (rgbRaster == null) {
 		if(rgbSwtImage != null) {
 			if(rgbSwtImage.isDisposed() == false) {
-				rgbSwtImage.dispose();
+				disposeSwt(rgbSwtImage);
 			}
 			rgbSwtImage = null;
 		}
 		// }
 		// swtImage.dispose();
 		if(swtImage != null && !swtImage.isDisposed()) {
-			swtImage.dispose();
+			disposeSwt(swtImage);
 		}
 		swtImage = null;
 		if(rgbSwtImage == null) {
@@ -736,7 +764,7 @@ public class CompositeImage extends ImagePlus {
 			rgbPixels = null;
 			awtImage = null;
 			if(swtImage != null && !swtImage.isDisposed()) {
-				swtImage.dispose();
+				disposeSwt(swtImage);
 			}
 			swtImage = null;
 			currentChannel = -1;
@@ -969,14 +997,14 @@ public class CompositeImage extends ImagePlus {
 		imageSource = null;
 		awtImage = null;
 		if(swtImage != null && !swtImage.isDisposed()) {
-			swtImage.dispose();
+			disposeSwt(swtImage);
 		}
 		swtImage = null;
 		rgbRaster = null;
 		rgbSampleModel = null;
 		rgbImage = null;
 		if(rgbSwtImage != null && !rgbSwtImage.isDisposed()) {
-			rgbSwtImage.dispose();
+			disposeSwt(rgbSwtImage);
 		}
 		rgbSwtImage = null;
 		rgbCM = null;
@@ -1011,7 +1039,7 @@ public class CompositeImage extends ImagePlus {
 		lut = null;
 		img = null;
 		if(imgSwt != null && !imgSwt.isDisposed()) {
-			imgSwt.dispose();
+			disposeSwt(imgSwt);
 		}
 		imgSwt = null;
 		currentChannel = -1;
@@ -1022,7 +1050,7 @@ public class CompositeImage extends ImagePlus {
 		awtImage = null;
 		// swtImage.dispose();
 		if(swtImage != null && !swtImage.isDisposed()) {
-			swtImage.dispose();
+			disposeSwt(swtImage);
 		}
 		swtImage = null;
 		channelLuts = null;

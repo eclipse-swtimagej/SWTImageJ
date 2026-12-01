@@ -1,6 +1,5 @@
 package ij.plugin;
 
-import java.awt.Image;
 
 import ij.CompositeImage;
 import ij.IJ;
@@ -274,8 +273,7 @@ public class Straightener implements PlugIn {
 
 	ImageProcessor straightenComposite(ImagePlus imp, int width) {
 
-		Image img = imp.getImage();
-		ImagePlus imp2 = new ImagePlus("temp", new ColorProcessor(img));
+		ImagePlus imp2 = new ImagePlus("temp", imp.getSwtColorProcessor());
 		imp2.setRoi(imp.getRoi());
 		ImageProcessor ip2 = straightenRGB(imp2, width);
 		imp.setRoi(imp2.getRoi());
@@ -284,8 +282,7 @@ public class Straightener implements PlugIn {
 
 	ImageProcessor rotateCompositeLine(ImagePlus imp, int width) {
 
-		Image img = imp.getImage();
-		ImagePlus imp2 = new ImagePlus("temp", new ColorProcessor(img));
+		ImagePlus imp2 = new ImagePlus("temp", imp.getSwtColorProcessor());
 		imp2.setRoi(imp.getRoi());
 		ImageProcessor ip2 = rotateLine(imp2, width);
 		return ip2;

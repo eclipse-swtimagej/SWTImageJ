@@ -1,7 +1,6 @@
 package ij.plugin;
 import java.awt.Color;
 import java.awt.Font;
-import java.awt.Image;
 
 import ij.CompositeImage;
 import ij.IJ;
@@ -56,8 +55,7 @@ public class MontageMaker implements PlugIn {
 			ImageStack stack = new ImageStack(imp.getWidth(), imp.getHeight());
 			for (int c=1; c<=channels; c++) {
 				imp.setPosition(c, imp.getSlice(), imp.getFrame());
-				Image img = imp.getImage();
-				stack.addSlice(null, new ColorProcessor(img));
+				stack.addSlice(null, imp.getSwtColorProcessor());
 			}
 			if (ci.getMode()!=mode) {
 				ci.setMode(mode);

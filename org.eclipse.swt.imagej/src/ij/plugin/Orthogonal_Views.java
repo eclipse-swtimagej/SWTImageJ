@@ -124,7 +124,7 @@ public class Orthogonal_Views implements PlugIn, org.eclipse.swt.events.MouseLis
 			xz_image = imp.createImagePlus();
 		instance = this;
 		int mode = imp.getCompositeMode();
-		ImageProcessor ip = mode == IJ.COMPOSITE ? new ColorProcessor(imp.getImage()) : imp.getProcessor();
+		ImageProcessor ip = mode == IJ.COMPOSITE ? imp.getSwtColorProcessor() : imp.getProcessor();
 		min = ip.getMin();
 		max = ip.getMax();
 		cal = this.imp.getCalibration();
@@ -188,7 +188,7 @@ public class Orthogonal_Views implements PlugIn, org.eclipse.swt.events.MouseLis
 			for(int i = 1; i <= slices; i++) {
 				if(rgb) {
 					imp.setPositionWithoutUpdate(c, i, t);
-					stack2.addSlice(null, new ColorProcessor(imp.getImage()));
+					stack2.addSlice(null, imp.getSwtColorProcessor());
 				} else {
 					int index = imp.getStackIndex(c, i, t);
 					stack2.addSlice(null, stack.getProcessor(index));

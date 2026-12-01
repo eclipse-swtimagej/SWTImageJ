@@ -16,7 +16,6 @@ import ij.gui.GenericDialog;
 import ij.io.FileInfo;
 import ij.io.SaveDialog;
 import ij.plugin.Animator;
-import ij.process.ColorProcessor;
 import ij.process.ImageProcessor;
 
 /**
@@ -356,7 +355,7 @@ public class AVI_Writer implements PlugInFilter {
                             imp.setSliceWithoutUpdate(iFrame+1);
                         imp2 = imp.flatten();
                     }
-                    ip = new ColorProcessor(imp2.getImage());
+                    ip = imp2.getSwtColorProcessor();
                 } else
                     ip = zDim==1 ? imp.getProcessor() : imp.getStack().getProcessor(iFrame+1);
                 int chunkPointer = (int)raFile.getFilePointer();
