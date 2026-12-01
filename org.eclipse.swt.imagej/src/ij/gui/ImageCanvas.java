@@ -495,23 +495,26 @@ public class ImageCanvas extends Canvas implements MouseListener, MouseWheelList
 			this.setFocus();
 	}
 
-	/*
-	 * Add a paint method (with a graphic context GC argument) again for the
-	 * flatten() command!
-	 */
+	/* Draws the overlays and the selection (a paint method with a GC argument) */
 	public void paint(GC gc) {
+
+		SWTGraphics2D g = new SWTGraphics2D(gc);
+		paint(g);
+		g.dispose();
+		gc.dispose();
+	}
+
+	/* Draws the overlays and the selection, for the flatten() command */
+	public void paint(Graphics g) {
 
 		Roi roi = imp.getRoi();
 		Overlay overlay = imp.getOverlay();
-		SWTGraphics2D g = new SWTGraphics2D(gc);
 		if(overlay != null)
 			drawOverlay(overlay, g);
 		if(showAllOverlay != null)
 			drawOverlay(showAllOverlay, g);
 		if(roi != null)
 			drawRoi(roi, g);
-		g.dispose();
-		gc.dispose();
 	}
 
 	/* Paint function without temp image (see next function below)! */
@@ -1215,7 +1218,7 @@ public class ImageCanvas extends Canvas implements MouseListener, MouseWheelList
 			if(font != null && font.getSize() > 14)
 				h2 = (int)(h2 * 0.8);
 			g.setColor(bgColor);
-			g.fillRoundRect(x - 1 + xoffset, y - h2 + 2 + yoffset, w + 1, h2 - 2, 4, 4);
+			g.fillRoundRect(x - 1 + xoffset, y - h2 + 2 + yoffset, w + 1, h2 - 2, 5, 5);
 		}
 		if(labelRects != null && index < labelRects.length) {
 			if(pointRoi) {

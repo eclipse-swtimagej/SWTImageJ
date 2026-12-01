@@ -4245,8 +4245,6 @@ public class ImagePlus implements ImageObserver, Measurements, Cloneable {
 
 	/**
 	 * Returns a "flattened" version of this image, or stack slice, in RGB format.
-	 * This is not ported to SWT - To Do. Still misses a canvas when creating an
-	 * ImageCanvas!
 	 */
 	public ImagePlus flatten() {
 
@@ -4277,40 +4275,23 @@ public class ImagePlus implements ImageObserver, Measurements, Cloneable {
 				if(ic != null)
 					ic2.setShowAllList(ic.getShowAllList());
 				/*
-				 * BufferedImage bi = new BufferedImage(width, height,
-				 * BufferedImage.TYPE_INT_ARGB); Graphics2D g = (Graphics2D)bi.getGraphics();
-				 * g.setRenderingHint(RenderingHints.KEY_ANTIALIASING,
-				 * antialiasRendering?RenderingHints.VALUE_ANTIALIAS_ON:RenderingHints.
-				 * VALUE_ANTIALIAS_OFF); g.drawImage(getImage(), 0, 0, null); ic2.paint(g);
+				 * As in ImageJ the overlay and the selection are drawn on the current pixels
+				 * of the image. Not with an SWT image: on a HiDPI display it has a higher
+				 * resolution (the pixels would be smoothed) and the displayed SWT image is not
+				 * current until the next repaint.
 				 */
-				org.eclipse.swt.graphics.Image img = new org.eclipse.swt.graphics.Image(Display.getDefault(), width, height);
-				GC gc = new GC(img);
-				if(antialiasRendering) {
-					gc.setAntialias(SWT.ON);
-				} else {
-					gc.setAntialias(SWT.OFF);
-				}
-				gc.drawImage(getSwtImage(), 0, 0);
-				/* For SWT we paint on the GC with a separate method! */
-				ic2.paint(gc);
-				/*
-				 * org.eclipse.swt.widgets.Event e = new org.eclipse.swt.widgets.Event(); e.gc =
-				 * gc; org.eclipse.swt.graphics.Rectangle bounds = img.getBounds(); e.height =
-				 * bounds.height; e.width = bounds.width; e.x = 0; e.y = 0; PaintEvent
-				 * paintEvent = new PaintEvent(e); ic2.paint(paintEvent);
-				 */
-				// ImageLoader loader = new ImageLoader();
-				// loader.data = new ImageData[] {img.getImageData()};
-				// loader.save("exportedImage.bmp", SWT.IMAGE_BMP);
-				// loader.save("C:/Users/Marcel/Downloads/test.jpg",SWT.IMAGE_JPEG);
-				// gc.dispose();disposed in the paint(gc) method!
+				java.awt.image.BufferedImage bi = new java.awt.image.BufferedImage(width, height, java.awt.image.BufferedImage.TYPE_INT_ARGB);
+				java.awt.Graphics2D g = bi.createGraphics();
+				g.setRenderingHint(java.awt.RenderingHints.KEY_ANTIALIASING, antialiasRendering ? java.awt.RenderingHints.VALUE_ANTIALIAS_ON : java.awt.RenderingHints.VALUE_ANTIALIAS_OFF);
+				ImageProcessor ip2 = isComposite() ? getSwtColorProcessor() : ip != null ? ip : getProcessor();
+				g.drawImage(ip2.createImage(), 0, 0, null);
+				ic2.paint(g);
+				g.dispose();
 				imp2.flatteningCanvas = null;
-				imp3 = new ImagePlus("Flat_" + getTitle(), img);
+				imp3 = new ImagePlus("Flat_" + getTitle(), new ColorProcessor(bi));
 				imp3.copyScale(ImagePlus.this);
 				imp3.setProperty("Info", getProperty("Info"));
 				imp3.setProperties(getPropertiesAsArray());
-				img.dispose();
-				gc.dispose();
 			}
 		});
 		return imp3;
