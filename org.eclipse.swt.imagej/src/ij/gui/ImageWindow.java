@@ -133,19 +133,32 @@ public class ImageWindow implements MouseWheelListener {
 	}
 
 	/* Compatibility methods since we have no Frame here! */
+	/*
+	 * Any thread: the remembered state (see createShell()) instead of a syncExec,
+	 * which waits for the repaint of the image (e.g., a plugin which checks for each
+	 * frame if its window is still open).
+	 */
 	public boolean isVisible() {
 
-		AtomicReference<Boolean> visible = new AtomicReference<Boolean>();
-		Display.getDefault().syncExec(() -> {
-			if(shell != null) {
-				visible.set(!shell.isDisposed() && shell.isVisible());
-			} else {
-				/* An embedded window is visible as long as it exists! */
-				visible.set(parentComposite != null && !parentComposite.isDisposed());
-			}
-		});
+		Shell shell = this.shell;
+		if(shell == null) {
+			/* An embedded window is visible as long as it exists! */
+			Composite parent = parentComposite;
+			return parent != null && !parent.isDisposed();
+		}
+		if(shell.isDisposed())
+			return false;
+		Display display = Display.getDefault();
+		if(display.getThread() != Thread.currentThread() && shell == observedShell)
+			return shellVisible;
+		AtomicReference<Boolean> visible = new AtomicReference<Boolean>(false);
+		display.syncExec(() -> visible.set(!shell.isDisposed() && shell.isVisible()));
 		return visible.get();
 	}
+
+	/* The shell whose state is remembered and the state (set by its Show and Hide events) */
+	private volatile Shell observedShell;
+	private volatile boolean shellVisible;
 
 	public void setVisible(boolean visible) {
 
@@ -539,6 +552,11 @@ public class ImageWindow implements MouseWheelListener {
 		/* A subshell from a default display in the ImageJ class! */
 		Display.getDefault().syncExec(() -> {
 			shell = new Shell(Display.getDefault());
+			/* The state for isVisible() from other threads */
+			shellVisible = false;
+			shell.addListener(SWT.Show, event -> shellVisible = true);
+			shell.addListener(SWT.Hide, event -> shellVisible = false);
+			observedShell = shell;
 			shell.addListener(SWT.Close, new Listener() {
 
 				public void handleEvent(Event event) {

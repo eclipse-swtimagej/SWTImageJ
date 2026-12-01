@@ -455,11 +455,35 @@ public class ImageJ implements ImageObserver, ShellListener, org.eclipse.swt.eve
 		return new Point(ijX, maxBounds.y);
 	}
 
+	/* The latest status message and whether an update of the status line is queued */
+	private volatile String statusText = "";
+	private final java.util.concurrent.atomic.AtomicBoolean statusQueued = new java.util.concurrent.atomic.AtomicBoolean();
+
+	/*
+	 * In the user interface thread at once, from another thread queued (at most one
+	 * update, which shows the latest message): with a syncExec, e.g., a plugin which
+	 * shows its progress waited for the repaint of its image at each message.
+	 */
 	void showStatus(String s) {
 
-		Display.getDefault().syncExec(() -> {
-			statusLine.setText(s);
+		statusText = s;
+		Display display = Display.getDefault();
+		if(display.getThread() == Thread.currentThread()) {
+			updateStatusLine();
+			return;
+		}
+		if(!statusQueued.compareAndSet(false, true))
+			return;
+		display.asyncExec(() -> {
+			statusQueued.set(false);
+			updateStatusLine();
 		});
+	}
+
+	private void updateStatusLine() {
+
+		if(statusLine != null && !statusLine.isDisposed())
+			statusLine.setText(statusText);
 	}
 
 	public ProgressBar getProgressBar() {
@@ -475,7 +499,8 @@ public class ImageJ implements ImageObserver, ShellListener, org.eclipse.swt.eve
 	public static String getStatusBarText() {
 
 		ImageJ ij = IJ.getInstance();
-		return ij != null ? ij.statusLine.getText() : "";
+		/* The latest message (any thread), the status line may not show it yet */
+		return ij != null ? ij.statusText : "";
 	}
 
 	/** Starts executing a menu command in a separate thread. */
@@ -1424,13 +1449,29 @@ public class ImageJ implements ImageObserver, ShellListener, org.eclipse.swt.eve
 
 	public void toFront() {
 
-		if(shell != null && !shell.isDisposed()) {
-			Display.getDefault().syncExec(() -> {
-				/* The ImageJ shell is invisible if ImageJ is embedded! */
-				if(shell.isVisible())
-					shell.setActive();
-			});
+		if(shell == null || shell.isDisposed())
+			return;
+		Display display = Display.getDefault();
+		if(display.getThread() == Thread.currentThread()) {
+			activateShell();
+			return;
 		}
+		/* Queued once (a plugin which calls it for each frame doesn't wait for the repaint) */
+		if(!toFrontQueued.compareAndSet(false, true))
+			return;
+		display.asyncExec(() -> {
+			toFrontQueued.set(false);
+			activateShell();
+		});
+	}
+
+	private final java.util.concurrent.atomic.AtomicBoolean toFrontQueued = new java.util.concurrent.atomic.AtomicBoolean();
+
+	private void activateShell() {
+
+		/* The ImageJ shell is invisible if ImageJ is embedded! */
+		if(shell != null && !shell.isDisposed() && shell.isVisible())
+			shell.setActive();
 	}
 
 	/* The composite which embeds the toolbar (and status bar, etc.)! */

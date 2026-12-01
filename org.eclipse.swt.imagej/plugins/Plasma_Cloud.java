@@ -14,7 +14,8 @@ public class Plasma_Cloud implements PlugIn {
     private int w=3000, h=3000;
     private int n = 250;
     private Random ran = new Random();
-    private ImageProcessor ip = new ColorProcessor(w,h);
+    private ImageProcessor ip = new ColorProcessor(w,h); // drawn into
+    private ImageProcessor shown = new ColorProcessor(w,h); // displayed
     private ImagePlus imp;
     double c1 = ran.nextDouble();
     double c2 = ran.nextDouble();
@@ -38,7 +39,6 @@ public class Plasma_Cloud implements PlugIn {
             break;
         };
         IJ.showStatus((i+1)+"/"+n+" ("+time+"ms)");
-        IJ.wait(25);
      }
      long time = System.currentTimeMillis() - t0;
      String fps = IJ.d2s(n/(time/1000),1);
@@ -50,13 +50,14 @@ public class Plasma_Cloud implements PlugIn {
         ran = new Random(0);
         double stddev = 0.75; // controls color variation
         plasma(0.5, 0.5, 0.5, stddev, c1, c2, c3, c4);
+        // only finished frames are displayed (no flicker)
+        System.arraycopy(ip.getPixels(), 0, shown.getPixels(), 0, w*h);
         if (imp==null) {
-            imp = new ImagePlus("Plasma Clouds", ip);
+            imp = new ImagePlus("Plasma Clouds", shown);
             imp.show();
-        } else {
-            imp.updateAndDraw();
             IJ.getInstance().toFront();
-        }
+        } else
+            imp.updateAndDraw();
     }
 
     // centered at (x, y), of given size, using given standard deviation for computing the

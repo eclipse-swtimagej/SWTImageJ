@@ -156,10 +156,23 @@ public class ProgressBar extends org.eclipse.swt.widgets.Canvas implements Paint
 	 * paint(g);
 	 * }
 	 */
+	/* A redraw is queued (see repaint()) */
+	private final java.util.concurrent.atomic.AtomicBoolean redrawQueued = new java.util.concurrent.atomic.AtomicBoolean();
+
+	/*
+	 * At most one redraw is queued (as repaint() of AWT, which merges the requests):
+	 * a command clears the bar at its end, thus a measurement of many ROIs in its own
+	 * thread queued a redraw for each ROI and the next syncExec waited for all of
+	 * them. The flag is cleared before the redraw, so a later change gets a new one.
+	 */
 	public void repaint() {
 
+		if(!redrawQueued.compareAndSet(false, true))
+			return;
 		Display.getDefault().asyncExec(() -> {
-			redraw();
+			redrawQueued.set(false);
+			if(!isDisposed())
+				redraw();
 		});
 	}
 

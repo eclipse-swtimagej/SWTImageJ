@@ -126,6 +126,8 @@ public class RoiManager extends PlugInFrame implements MouseListener, MouseWheel
 	private BigList list;
 	/* The state of the "Show All" checkbox (read by updateShowAll() for each added ROI without a syncExec) */
 	private volatile boolean showAllState;
+	/* The state of "Labels", see setLabels() */
+	private volatile boolean labelsState;
 	private static final String FONT_NAME = "roimanager.font.name";
 	private static final String FONT_SIZE = "roimanager.font.size";
 	/** Explicit font family chosen via the "Font..." picker, or null to use the default monospaced font. */
@@ -248,7 +250,7 @@ public class RoiManager extends PlugInFrame implements MouseListener, MouseWheel
 			setShowAll(false);
 			labelsCheckbox = new Button(composite, SWT.CHECK | SWT.LEFT);
 			labelsCheckbox.setText("Labels");
-			setSelected(labelsCheckbox, false);
+			setLabels(false);
 			list = new BigList(composite, false);
 		});
 		// listModel = new DefaultListModel();
@@ -304,6 +306,13 @@ public class RoiManager extends PlugInFrame implements MouseListener, MouseWheel
 
 		showAllState = selected;
 		setSelected(showAllCheckbox, selected);
+	}
+
+	/* Sets "Labels" (the checkbox and the state for newOverlay()) */
+	private void setLabels(boolean selected) {
+
+		labelsState = selected;
+		setSelected(labelsCheckbox, selected);
 	}
 
 	/* The index of the selected item of the table (-1 if none is selected) */
@@ -646,10 +655,11 @@ public class RoiManager extends PlugInFrame implements MouseListener, MouseWheel
 			@Override
 			public void widgetSelected(SelectionEvent e) {
 
+				labelsState = labelsCheckbox.getSelection();
 				itemStateChanged("Labels");
 			}
 		});
-		setSelected(labelsCheckbox, false);
+		setLabels(false);
 		new Label(composite, SWT.NONE);
 		new Label(composite, SWT.NONE);
 		new Label(composite, SWT.NONE);
@@ -862,7 +872,7 @@ public class RoiManager extends PlugInFrame implements MouseListener, MouseWheel
 		boolean showAllMode = isSelected(showAllCheckbox);
 		if(source.equals(showAllCheckbox.getText())) {
 			if(firstTime && okToSet())
-				setSelected(labelsCheckbox, true);
+				setLabels(true);
 			showAll(isSelected(showAllCheckbox) ? SHOW_ALL : SHOW_NONE);
 			if(IJ.recording() && recordShowAll) {
 				if(showAllMode)
@@ -1176,16 +1186,22 @@ public class RoiManager extends PlugInFrame implements MouseListener, MouseWheel
 				list.removeAll();
 			});
 		} else {
-			for(int i = count - 1; i >= 0; i--) {
-				boolean delete = false;
-				for(int j = 0; j < index.length; j++) {
-					if(index[j] == i)
-						delete = true;
+			/* One update of the table (and its selection) for all deleted rows */
+			list.beginBatch();
+			try {
+				for(int i = count - 1; i >= 0; i--) {
+					boolean delete = false;
+					for(int j = 0; j < index.length; j++) {
+						if(index[j] == i)
+							delete = true;
+					}
+					if(delete) {
+						/* In the UI thread (readAndDispatch() of the former code fails in the thread of a macro) */
+						deleteOnEDT(i);
+					}
 				}
-				if(delete) {
-					/* In the UI thread (readAndDispatch() of the former code fails in the thread of a macro) */
-					deleteOnEDT(i);
-				}
+			} finally {
+				list.endBatch();
 			}
 		}
 		ImagePlus imp = WindowManager.getCurrentImage();
@@ -1348,16 +1364,8 @@ public class RoiManager extends PlugInFrame implements MouseListener, MouseWheel
 			else if((roi instanceof PointRoi) && !Prefs.showAllPoints && !((PointRoi)roi).hasPointPosition(imp.getSlice()))
 				imp.setSlice(((PointRoi)roi).getPointPosition(0));
 			else {
-				AtomicReference<String> item = new AtomicReference<String>();
-				Display dis = Display.getDefault();
-				dis.syncExec(new Runnable() {
-
-					public void run() {
-
-						item.set(itemText(index));
-					}
-				});
-				String label = item.get();
+				/* The text of the BigList (any thread, no syncExec) */
+				String label = itemText(index);
 				int n = getSliceNumber(roi, label);
 				if(n >= 1 && n <= imp.getStackSize()) {
 					if(hyperstack) {
@@ -1372,16 +1380,12 @@ public class RoiManager extends PlugInFrame implements MouseListener, MouseWheel
 				}
 			}
 		}
-		AtomicReference<Boolean> selection = new AtomicReference<Boolean>();
-		Display dis = Display.getDefault();
-		dis.syncExec(new Runnable() {
-
-			public void run() {
-
-				selection.set(isSelected(showAllCheckbox));
-			}
-		});
-		if(selection.get() && !restoreCentered && !noUpdateMode) {
+		/*
+		 * "Show All" from its state (kept by the checkbox and setShowAll, any thread):
+		 * no syncExec for each ROI (e.g., roiManager("measure") of many ROIs waited
+		 * for the user interface thread for each ROI)
+		 */
+		if(!noUpdateMode && !restoreCentered && showAllState) {
 			/*
 			 * Hand imp an independent clone rather than this manager-owned Roi object itself:
 			 * imp.setRoi(roi) previously aliased the image's current selection directly to the
@@ -2731,7 +2735,7 @@ public class RoiManager extends PlugInFrame implements MouseListener, MouseWheel
 		ImagePlus imp = WindowManager.getCurrentImage();
 		if(imp != null) {
 			setShowAll(true);
-			setSelected(labelsCheckbox, true);
+			setLabels(true);
 			showAll(LABELS);
 		}
 		try {
@@ -3173,7 +3177,7 @@ public class RoiManager extends PlugInFrame implements MouseListener, MouseWheel
 				});
 			}
 		} else if(cmd.equals("show all with labels")) {
-			setSelected(labelsCheckbox, true);
+			setLabels(true);
 			showAll(LABELS);
 			Display dis = Display.getDefault();
 			dis.syncExec(new Runnable() {
@@ -3192,7 +3196,7 @@ public class RoiManager extends PlugInFrame implements MouseListener, MouseWheel
 				public void run() {
 
 					setShowAll(true);
-					setSelected(labelsCheckbox, false);
+					setLabels(false);
 				}
 			});
 			showAll(NO_LABELS);
@@ -3623,7 +3627,7 @@ public class RoiManager extends PlugInFrame implements MouseListener, MouseWheel
 
 		Display.getDefault().syncExec(() -> {
 			setShowAll(editMode);
-			setSelected(labelsCheckbox, editMode);
+			setLabels(editMode);
 			showAll(editMode ? LABELS : SHOW_NONE);
 		});
 	}
@@ -3813,16 +3817,11 @@ public class RoiManager extends PlugInFrame implements MouseListener, MouseWheel
 	private Overlay newOverlay() {
 
 		Overlay overlay = OverlayLabels.createOverlay();
-		AtomicReference<Boolean> selection = new AtomicReference<Boolean>();
-		Display dis = Display.getDefault();
-		dis.syncExec(new Runnable() {
-
-			public void run() {
-
-				selection.set(isSelected(labelsCheckbox));
-			}
-		});
-		overlay.drawLabels(selection.get());
+		/*
+		 * The state of the checkbox without a syncExec: called for each added ROI, a
+		 * macro in its own thread would wait for a repaint of all ROIs each time.
+		 */
+		overlay.drawLabels(labelsState);
 		if(overlay.getLabelFont() == null && overlay.getLabelColor() == null) {
 			overlay.setLabelColor(Color.white);
 			overlay.drawBackgrounds(true);

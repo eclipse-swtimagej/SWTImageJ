@@ -48,10 +48,25 @@ class TextCanvas extends org.eclipse.swt.widgets.Canvas implements PaintListener
 	}
 
 	/* Only for compatibility! */
+	/* A redraw is scheduled (many repaints give one redraw) */
+	private final java.util.concurrent.atomic.AtomicBoolean redrawPending = new java.util.concurrent.atomic.AtomicBoolean();
+
+	/*
+	 * Repaints the canvas: scheduled from any thread (asyncExec, many calls give one
+	 * redraw; as repaint() of AWT, which doesn't wait). Before, a syncExec for each
+	 * row of a measurement made it wait for the user interface thread for each row,
+	 * and a redraw() for each row in the user interface thread took more than half of
+	 * the time of a measurement of many ROIs.
+	 */
 	public void repaint() {
 
-		Display.getDefault().syncExec(() -> {
-			redraw();
+		Display display = Display.getDefault();
+		if(!redrawPending.compareAndSet(false, true))
+			return;
+		display.asyncExec(() -> {
+			redrawPending.set(false);
+			if(!isDisposed())
+				redraw();
 		});
 	}
 

@@ -104,15 +104,30 @@ public class TextPanel implements AdjustmentListener, org.eclipse.swt.events.Mou
 		return shell;
 	}
 
+	/* The time of the last check of isVisible from another thread */
+	private volatile long visibleCheckedAt;
+
+	/*
+	 * Whether the window is visible: in the user interface thread at once; from
+	 * another thread at most every 200 ms a syncExec, else the last state (append
+	 * calls it for each row: a measurement of many ROIs waited for the user
+	 * interface thread for each row).
+	 */
 	public boolean isVisible() {
 
-		Display.getDefault().syncExec(() -> {
+		Display display = Display.getDefault();
+		boolean ui = display.getThread() == Thread.currentThread();
+		long now = System.currentTimeMillis();
+		if(!ui && now - visibleCheckedAt < 200)
+			return isVisible;
+		display.syncExec(() -> {
 			if(shell.isDisposed()) {
 				isVisible = false;
 				return;
 			}
 			isVisible = shell.isVisible();
 		});
+		visibleCheckedAt = now;
 		return isVisible;
 	}
 
@@ -341,7 +356,8 @@ public class TextPanel implements AdjustmentListener, org.eclipse.swt.events.Mou
 	public void updateDisplay() {
 
 		iY = iRowHeight * (iRowCount + 1);
-		adjustVScroll();
+		/* Scheduled: not for each appended row (see scheduleVScroll) */
+		scheduleVScroll();
 		if(iColCount > 1 && iRowCount <= 10 && !columnsManuallyAdjusted)
 			iColWidth[0] = 0; // forces column width calculation
 		tc.repaint();
@@ -395,28 +411,69 @@ public class TextPanel implements AdjustmentListener, org.eclipse.swt.events.Mou
 	}
 
 	/* Changed for SWT. Deleted synchronized keyword! */
+	/* An update of the scrollbar is scheduled (many rows, e.g., of a measurement, give one update) */
+	private final java.util.concurrent.atomic.AtomicBoolean vScrollPending = new java.util.concurrent.atomic.AtomicBoolean();
+
+	/**
+	 * Adjusts the scrollbar to the rows: in the user interface thread at once (e.g.,
+	 * when the canvas is painted, resized or cleared), from another thread
+	 * scheduled (see scheduleVScroll).
+	 */
 	public void adjustVScroll() {
 
-		Display.getDefault().syncExec(() -> {
-			if(iRowHeight == 0)
-				return;
-			Point d = tc.getSize();
-			int value = iY / iRowHeight;
-			int visible = d.y / iRowHeight;
-			int maximum = iRowCount + 1;
-			if(visible < 0)
-				visible = 0;
-			if(visible > maximum)
-				visible = maximum;
-			if(value > (maximum - visible))
-				value = maximum - visible;
-			// sbVert.setValues(value,visible,0,maximum);
-			sbVert.setSelection(value);
-			sbVert.setThumb(visible);
-			sbVert.setMaximum(maximum);
-			sbVert.setMinimum(0);
-			iY = iRowHeight * value;
+		Display display = Display.getDefault();
+		if(display.getThread() == Thread.currentThread())
+			updateVScroll();
+		else
+			scheduleVScroll();
+	}
+
+	/*
+	 * The scrollbar updated after the current event (asyncExec): many calls give
+	 * one update with the rows at that time, then the canvas is repainted. For the
+	 * rows appended to the table (updateDisplay): before, a syncExec for each row
+	 * made a measurement of many ROIs wait for the user interface thread for each
+	 * row (e.g., a macro of R or Python) and set the scrollbar for each row (ImageJ
+	 * (AWT) sets it in the calling thread, the canvas is repainted later).
+	 */
+	private void scheduleVScroll() {
+
+		if(!vScrollPending.compareAndSet(false, true))
+			return;
+		Display display = Display.getDefault();
+		if(display.isDisposed()) {
+			vScrollPending.set(false);
+			return;
+		}
+		display.asyncExec(() -> {
+			vScrollPending.set(false);
+			updateVScroll();
+			if(tc != null && !tc.isDisposed())
+				tc.redraw();
 		});
+	}
+
+	/* The scrollbar to the rows (in the user interface thread) */
+	private void updateVScroll() {
+
+		if(iRowHeight == 0 || tc == null || tc.isDisposed() || sbVert == null || sbVert.isDisposed())
+			return;
+		Point d = tc.getSize();
+		int value = iY / iRowHeight;
+		int visible = d.y / iRowHeight;
+		int maximum = iRowCount + 1;
+		if(visible < 0)
+			visible = 0;
+		if(visible > maximum)
+			visible = maximum;
+		if(value > (maximum - visible))
+			value = maximum - visible;
+		// sbVert.setValues(value,visible,0,maximum);
+		sbVert.setSelection(value);
+		sbVert.setThumb(visible);
+		sbVert.setMaximum(maximum);
+		sbVert.setMinimum(0);
+		iY = iRowHeight * value;
 	}
 
 	/* Changed for SWT. Deleted synchronized keyword! */
@@ -1175,19 +1232,59 @@ public class TextPanel implements AdjustmentListener, org.eclipse.swt.events.Mou
 	/** Creates a selection and insures it is visible. */
 	public void setSelection(int startLine, int endLine) {
 
-		sbVert.setSelection(startLine);
-		/* Needed for SWT? */
-		/*
-		 * if (startLine>endLine) endLine = startLine; if (startLine<0) startLine = 0;
-		 * if (endLine<0) endLine = 0; if (startLine>=iRowCount) startLine =
-		 * iRowCount-1; if (endLine>=iRowCount) endLine = iRowCount-1; selOrigin =
-		 * startLine; selStart = startLine; selEnd = endLine; int vstart = int visible =
-		 * sbVert.getVisibleAmount()-1; if (startLine<vstart) {
-		 * sbVert.setSelection(startLine); iY=iRowHeight*startLine; } else if
-		 * (endLine>=vstart+visible) { vstart = endLine - visible + 1; if (vstart<0)
-		 * vstart = 0; sbVert.setSelection(vstart); iY=iRowHeight*vstart; }
-		 */
+		if(startLine > endLine)
+			endLine = startLine;
+		if(startLine < 0)
+			startLine = 0;
+		if(endLine < 0)
+			endLine = 0;
+		if(startLine >= iRowCount)
+			startLine = iRowCount - 1;
+		if(endLine >= iRowCount)
+			endLine = iRowCount - 1;
+		selOrigin = startLine;
+		selStart = startLine;
+		selEnd = endLine;
+		final int first = startLine;
+		final int last = endLine;
+		withScrollbars(() -> {
+			int vstart = sbVert.getSelection();
+			int visible = sbVert.getThumb() - 1;
+			if(first < vstart) {
+				sbVert.setSelection(first);
+				iY = iRowHeight * first;
+			} else if(last >= vstart + visible) {
+				vstart = last - visible + 1;
+				if(vstart < 0)
+					vstart = 0;
+				sbVert.setSelection(vstart);
+				iY = iRowHeight * vstart;
+			}
+		});
 		tc.repaint();
+	}
+
+	/*
+	 * The scrollbars are SWT widgets: they may only be used in the user interface
+	 * thread, but e.g., macros select and show rows in their own threads. The
+	 * scrollbar is adjusted to the rows before (an update may still be scheduled, see
+	 * scheduleVScroll).
+	 */
+	private void withScrollbars(Runnable r) {
+
+		Display display = Display.getDefault();
+		if(display.isDisposed())
+			return;
+		Runnable task = () -> {
+			if(sbVert == null || sbVert.isDisposed() || sbHoriz == null || sbHoriz.isDisposed())
+				return;
+			updateVScroll();
+			r.run();
+		};
+		if(display.getThread() == Thread.currentThread())
+			task.run();
+		else
+			display.syncExec(task);
 	}
 
 	/** Updates the vertical scroll bar so that the specified row is visible. */
@@ -1203,8 +1300,6 @@ public class TextPanel implements AdjustmentListener, org.eclipse.swt.events.Mou
 			rowIndex = 0;
 		if(rowIndex >= iRowCount)
 			rowIndex = iRowCount - 1;
-		sbVert.setSelection(rowIndex);
-		iY = iRowHeight * sbVert.getSelection();
 		/* Changed for SWT! */
 		// int hstart = sbHoriz.getSelection();
 		// int hVisible = sbHoriz.getVisibleAmount()-1;
@@ -1218,8 +1313,14 @@ public class TextPanel implements AdjustmentListener, org.eclipse.swt.events.Mou
 				}
 			}
 		}
-		sbHoriz.setSelection(col);
-		iX = col;
+		final int row = rowIndex;
+		final int x = col;
+		withScrollbars(() -> {
+			sbVert.setSelection(row);
+			iY = iRowHeight * sbVert.getSelection();
+			sbHoriz.setSelection(x);
+			iX = x;
+		});
 		tc.repaint();
 	}
 

@@ -47,6 +47,13 @@ public class BigList {
 	/* The texts (guarded by itself) */
 	private final ArrayList<String> model = new ArrayList<String>();
 	private final TableColumn column;
+	/*
+	 * The changes of the rows the selection of the widget does not know yet (guarded
+	 * by the model): CLEAR (all rows replaced or removed), the index of a removed row
+	 * or -(index + 2) for an inserted row. See syncSelection().
+	 */
+	private final ArrayList<Integer> selectionChanges = new ArrayList<Integer>();
+	private static final int CLEAR = -1;
 
 	/** Coalesces many add()/remove() calls into one native item-count update. */
 	private final AtomicBoolean syncPending = new AtomicBoolean(false);
@@ -98,6 +105,8 @@ public class BigList {
 			if (index < 0 || index > model.size())
 				index = model.size();
 			model.add(index, s);
+			if (index < model.size() - 1)
+				selectionChange(-(index + 2));
 		}
 		requestSync();
 	}
@@ -127,6 +136,7 @@ public class BigList {
 			if (index < 0 || index >= model.size())
 				return;
 			model.remove(index);
+			selectionChange(index);
 		}
 		requestSync();
 	}
@@ -141,8 +151,10 @@ public class BigList {
 			for (int i = sorted.length - 1; i >= 0; i--) {
 				if (i < sorted.length - 1 && sorted[i] == sorted[i + 1])
 					continue;
-				if (sorted[i] >= 0 && sorted[i] < model.size())
+				if (sorted[i] >= 0 && sorted[i] < model.size()) {
 					model.remove(sorted[i]);
+					selectionChange(sorted[i]);
+				}
 			}
 		}
 		requestSync();
@@ -154,6 +166,7 @@ public class BigList {
 			if (i < 0)
 				return;
 			model.remove(i);
+			selectionChange(i);
 		}
 		requestSync();
 	}
@@ -161,15 +174,17 @@ public class BigList {
 	public void removeAll() {
 		synchronized (model) {
 			model.clear();
+			selectionChange(CLEAR);
 		}
 		requestSync();
 	}
 
-	/** Replaces all texts (e.g., sorted). */
+	/** Replaces all texts (e.g., sorted), no row is selected then. */
 	public void setItems(Collection<String> items) {
 		synchronized (model) {
 			model.clear();
 			model.addAll(items);
+			selectionChange(CLEAR);
 		}
 		requestSync();
 	}
@@ -201,24 +216,96 @@ public class BigList {
 	// -------------------------------------------------------------- selection
 	// (user interface thread)
 
+	/*
+	 * Remembers a change of the rows for the selection (the caller holds the model).
+	 * The rows of an empty selection need no changes.
+	 */
+	private void selectionChange(int change) {
+		if (change == CLEAR)
+			selectionChanges.clear();
+		else if (!selectionChanges.isEmpty() && selectionChanges.get(0) == CLEAR)
+			return;
+		selectionChanges.add(change);
+	}
+
+	/*
+	 * The widget keeps its selection by the row numbers: if rows have been removed,
+	 * inserted or replaced, the selection follows its rows (a removed row isn't
+	 * selected anymore). Called before each access to the selection, thus also a
+	 * macro which deletes or sorts never finds an old selection.
+	 * 
+	 * Returns the number of rows which belongs to the selection (read in one step with
+	 * the changes: with a later number the widget could drop a selected last row).
+	 */
+	private int syncSelection() {
+		ArrayList<Integer> changes;
+		int size;
+		synchronized (model) {
+			size = model.size();
+			if (selectionChanges.isEmpty())
+				return size;
+			changes = new ArrayList<Integer>(selectionChanges);
+			selectionChanges.clear();
+		}
+		if (table.isDisposed())
+			return size;
+		int[] sel = table.getSelectionIndices();
+		int n = sel.length;
+		if (n == 0)
+			return size;
+		java.util.Arrays.sort(sel);
+		for (int change : changes) {
+			if (change == CLEAR) {
+				n = 0;
+			} else if (change >= 0) {
+				int pos = java.util.Arrays.binarySearch(sel, 0, n, change);
+				boolean removed = pos >= 0;
+				if (!removed)
+					pos = -(pos + 1);
+				else
+					n--;
+				for (int i = pos; i < n; i++)
+					sel[i] = (removed ? sel[i + 1] : sel[i]) - 1;
+			} else {
+				int pos = java.util.Arrays.binarySearch(sel, 0, n, -(change + 2));
+				for (int i = pos >= 0 ? pos : -(pos + 1); i < n; i++)
+					sel[i]++;
+			}
+			if (n == 0)
+				break;
+		}
+		table.deselectAll();
+		if (table.getItemCount() != size)
+			table.setItemCount(size);
+		/* select() and not setSelection(): the list isn't scrolled */
+		if (n > 0)
+			table.select(java.util.Arrays.copyOf(sel, n));
+		return size;
+	}
+
 	public int getSelectionIndex() {
+		syncSelection();
 		int[] sel = table.getSelectionIndices();
 		return sel.length == 0 ? -1 : sel[0];
 	}
 
 	public int[] getSelectionIndices() {
+		syncSelection();
 		return table.getSelectionIndices();
 	}
 
 	public int getSelectionCount() {
+		syncSelection();
 		return table.getSelectionCount();
 	}
 
 	public boolean isSelected(int index) {
+		syncSelection();
 		return table.isSelected(index);
 	}
 
 	public String[] getSelection() {
+		syncSelection();
 		int[] sel = table.getSelectionIndices();
 		String[] out = new String[sel.length];
 		for (int i = 0; i < sel.length; i++)
@@ -242,10 +329,12 @@ public class BigList {
 	}
 
 	public void deselect(int index) {
+		syncSelection();
 		table.deselect(index);
 	}
 
 	public void deselectAll() {
+		syncSelection();
 		table.deselectAll();
 	}
 
@@ -362,7 +451,7 @@ public class BigList {
 		syncPending.set(false);
 		if (table.isDisposed())
 			return;
-		int size = getItemCount();
+		int size = syncSelection();
 		if (table.getItemCount() != size)
 			table.setItemCount(size);
 		table.clearAll();

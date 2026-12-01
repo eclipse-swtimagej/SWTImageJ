@@ -13,15 +13,14 @@ import java.awt.image.PixelGrabber;
 import java.awt.image.Raster;
 import java.awt.image.SampleModel;
 import java.awt.image.WritableRaster;
+import java.nio.ByteBuffer;
+import java.nio.ByteOrder;
 
-import org.eclipse.swt.SWT;
-import org.eclipse.swt.graphics.GC;
 import org.eclipse.swt.graphics.ImageData;
 import org.eclipse.swt.graphics.PaletteData;
 import org.eclipse.swt.widgets.Display;
 
 import ij.ImageStack;
-import ij.swt.Util;
 
 /**
  * This is an 32-bit RGB image and methods that operate on that image.. Based on
@@ -65,28 +64,72 @@ public class ColorProcessor extends ImageProcessor {
 	/** Creates a ColorProcessor from an SWT Image. */
 	public ColorProcessor(org.eclipse.swt.graphics.Image img) {
 
-		ImageData data_ = img.getImageData();
-		width = data_.width;
-		height = data_.height;
+		/*
+		 * The pixels are read directly. Before, the image was drawn into a new image
+		 * which was read back: on a HiDPI display this image has a higher resolution,
+		 * thus the pixels were scaled up and down (smoothed), see, e.g., the
+		 * conversion of a composite image to RGB.
+		 */
+		ImageData data = img.getImageData();
+		width = data.width;
+		height = data.height;
 		pixels = new int[width * height];
-		org.eclipse.swt.graphics.Image imageScreen = new org.eclipse.swt.graphics.Image(Display.getDefault(), width, height);
-		/* Necessary for Mac to draw else we get a white image! */
-		GC gc = new GC(imageScreen);
-		if(Util.getOS().equals("Mac")) {
-			gc.setAntialias(SWT.OFF);
-			gc.setInterpolation(SWT.OFF);
-		}
-		gc.drawImage(img, 0, 0);
-		ImageData data = imageScreen.getImageData();
 		data.getPixels(0, 0, width * height, pixels, 0);
-		// img.dispose();
-		imageScreen.dispose();
-		gc.dispose();
+		toRGB(data, pixels);
 		/* Using just the 24-bit color model! */
 		createColorModel();
 		fgColor = 0xff000000; // black
 		resetRoi();
 	}
+
+	/* Pixel values of an image data as RGB values, transparent pixels on white (as drawn) */
+	private static void toRGB(ImageData data, int[] pixels) {
+
+		PaletteData palette = data.palette;
+		int[] map = null;
+		if(!palette.isDirect) {
+			org.eclipse.swt.graphics.RGB[] colors = palette.getRGBs();
+			map = new int[colors.length];
+			for(int i = 0; i < map.length; i++) {
+				if(colors[i] != null)
+					map[i] = colors[i].red << 16 | colors[i].green << 8 | colors[i].blue;
+			}
+		}
+		/* Mask (icon) or transparent pixel: 0 = transparent */
+		ImageData mask = data.maskData != null || data.transparentPixel != -1 ? data.getTransparencyMask() : null;
+		boolean rgb = palette.isDirect && palette.redMask == 0xFF0000 && palette.greenMask == 0x00FF00 && palette.blueMask == 0x0000FF;
+		boolean opaque = mask == null && data.alphaData == null && data.alpha == -1;
+		for(int i = 0; i < pixels.length; i++) {
+			int v = pixels[i];
+			if(map != null)
+				v = v >= 0 && v < map.length ? map[v] : 0;
+			else if(!rgb)
+				v = component(v, palette.redMask, palette.redShift) << 16 | component(v, palette.greenMask, palette.greenShift) << 8 | component(v, palette.blueMask, palette.blueShift);
+			if(!opaque) {
+				int alpha = 255;
+				if(mask != null)
+					alpha = mask.getPixel(i % data.width, i / data.width) == 0 ? 0 : 255;
+				else if(data.alphaData != null)
+					alpha = data.alphaData[i] & 0xFF;
+				else
+					alpha = data.alpha;
+				v = onWhite(v >> 16 & 0xFF, alpha) << 16 | onWhite(v >> 8 & 0xFF, alpha) << 8 | onWhite(v & 0xFF, alpha);
+			}
+			pixels[i] = 0xFF000000 | v & 0xFFFFFF;
+		}
+	}
+
+	private static int component(int pixel, int mask, int shift) {
+
+		int c = pixel & mask;
+		return (shift < 0 ? c >>> -shift : c << shift) & 0xFF;
+	}
+
+	private static int onWhite(int c, int alpha) {
+
+		return (c * alpha + 255 * (255 - alpha) + 127) / 255;
+	}
+
 	/** Creates a ColorProcessor from an SWT Image. PixelGrabber variant with SWT and AWT! */
 	/*
 	 * public ColorProcessor(org.eclipse.swt.graphics.Image img) {
@@ -195,9 +238,14 @@ public class ColorProcessor extends ImageProcessor {
 			// int[] pixels = new int[width * height];
 			// rgb.get(pixels);
 			/* Replaces the createColorModel method! */
-			ImageData currentImageData = new ImageData(width, height, 32, new PaletteData(0xFF0000, 0x00FF00, 0x0000FF));
-			currentImageData.alphaData = null;
-			currentImageData.setPixels(0, 0, width * height, pixels, 0);
+			/*
+			 * The bytes of ImageData.setPixels() for a depth of 32 (big endian), but as one
+			 * copy instead of four assignments for each pixel. 32 bit (and not 24): SWT
+			 * always creates a 32 bit image on macOS and copies this layout unchanged.
+			 */
+			byte[] data = new byte[width * height * 4];
+			ByteBuffer.wrap(data).order(ByteOrder.BIG_ENDIAN).asIntBuffer().put(pixels, 0, width * height);
+			ImageData currentImageData = new ImageData(width, height, 32, new PaletteData(0xFF0000, 0x00FF00, 0x0000FF), 4, data);
 			// Constructs a new direct palette given the red, green and blue masks.
 			imageSwt = new org.eclipse.swt.graphics.Image(Display.getDefault(), currentImageData);
 		}
