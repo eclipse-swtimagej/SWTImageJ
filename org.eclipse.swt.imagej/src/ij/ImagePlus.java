@@ -805,9 +805,18 @@ public class ImagePlus implements ImageObserver, Measurements, Cloneable {
 	 */
 	public org.eclipse.swt.graphics.Image getSwtImage() {
 
-		if(imgSwt == null && ip != null)
-			imgSwt = ip.createSwtImage();
-		return imgSwt;
+		/*
+		 * Also if it has been disposed (another thread updates the image at the moment):
+		 * the images are disposed in the user interface thread, thus a paint which gets
+		 * the image here never draws a disposed one.
+		 */
+		org.eclipse.swt.graphics.Image image = imgSwt;
+		ImageProcessor ip2 = ip;
+		if((image == null || image.isDisposed()) && ip2 != null) {
+			image = ip2.createSwtImage();
+			imgSwt = image;
+		}
+		return image;
 	}
 
 	/**

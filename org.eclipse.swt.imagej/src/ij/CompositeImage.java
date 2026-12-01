@@ -144,9 +144,13 @@ public class CompositeImage extends ImagePlus {
 	@Override
 	public org.eclipse.swt.graphics.Image getSwtImage() {
 
-		if(imgSwt == null)
+		/* Also if it has been disposed (see ImagePlus.getSwtImage()) */
+		org.eclipse.swt.graphics.Image image = imgSwt;
+		if(image == null || image.isDisposed()) {
 			updateImage();
-		return imgSwt;
+			image = imgSwt;
+		}
+		return image;
 	}
 
 	@Override
