@@ -554,8 +554,8 @@ public class ImageWindow implements MouseWheelListener {
 			shell = new Shell(Display.getDefault());
 			/* The state for isVisible() from other threads */
 			shellVisible = false;
-			shell.addListener(SWT.Show, event -> shellVisible = true);
-			shell.addListener(SWT.Hide, event -> shellVisible = false);
+			shell.addListener(SWT.Show, _ -> shellVisible = true);
+			shell.addListener(SWT.Hide, _ -> shellVisible = false);
 			observedShell = shell;
 			shell.addListener(SWT.Close, new Listener() {
 
