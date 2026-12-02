@@ -1,6 +1,5 @@
 package ij.plugin;
 
-import java.awt.Image;
 import java.awt.Rectangle;
 
 import org.eclipse.swt.events.TypedEvent;

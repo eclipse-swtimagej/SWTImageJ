@@ -20,8 +20,6 @@ import java.util.Enumeration;
 import java.util.Properties;
 import java.util.Vector;
 
-import org.eclipse.swt.SWT;
-import org.eclipse.swt.graphics.GC;
 import org.eclipse.swt.graphics.ImageData;
 import org.eclipse.swt.graphics.PaletteData;
 import org.eclipse.swt.widgets.Display;
