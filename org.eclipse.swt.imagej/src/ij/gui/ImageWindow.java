@@ -1082,7 +1082,8 @@ public class ImageWindow implements MouseWheelListener {
 						shell.setActive();
 					}
 				});
-				YesNoCancelDialog d = new YesNoCancelDialog("ImageJ", msg);
+				/* Centered over this image window (also when ImageJ quits) */
+				YesNoCancelDialog d = new YesNoCancelDialog(shell, "ImageJ", msg);
 				if(d.cancelPressed())
 					return false;
 				else if(d.yesPressed()) {

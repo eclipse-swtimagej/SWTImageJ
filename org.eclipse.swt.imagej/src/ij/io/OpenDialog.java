@@ -7,7 +7,6 @@ import java.io.File;
 import org.eclipse.swt.SWT;
 import org.eclipse.swt.widgets.Display;
 import org.eclipse.swt.widgets.FileDialog;
-import org.eclipse.swt.widgets.Shell;
 
 import ij.IJ;
 import ij.Macro;
@@ -157,14 +156,15 @@ public class OpenDialog {
 	void open(String title, final String path, final String fileName) {
 
 		Display.getDefault().syncExec(() -> {
-			Shell s = new Shell(SWT.EMBEDDED);
-			fd = new org.eclipse.swt.widgets.FileDialog(s, SWT.OPEN);
-			fd.setText("Load");
-			if(path != null)
-				fd.setFilterPath(path);
-			if(fileName != null)
-				fd.setFileName(fileName);
-			name = fd.open();
+			ij.gui.DialogParent.run(Display.getDefault(), s -> {
+				fd = new org.eclipse.swt.widgets.FileDialog(s, SWT.OPEN);
+				fd.setText("Load");
+				if(path != null)
+					fd.setFilterPath(path);
+				if(fileName != null)
+					fd.setFileName(fileName);
+				name = fd.open();
+			});
 			if(name != null) {
 				File file = new File(name);
 				name = file.getName();

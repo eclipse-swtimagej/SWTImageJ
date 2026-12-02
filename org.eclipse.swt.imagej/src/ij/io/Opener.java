@@ -29,7 +29,6 @@ import javax.imageio.ImageIO;
 import org.eclipse.swt.SWT;
 import org.eclipse.swt.widgets.Display;
 import org.eclipse.swt.widgets.FileDialog;
-import org.eclipse.swt.widgets.Shell;
 
 import ij.CompositeImage;
 import ij.IJ;
@@ -230,14 +229,15 @@ public class Opener {
 			display.syncExec(() -> {
 
 				String sdir = OpenDialog.getDefaultDirectory();
-				Shell shell = new Shell(display);
-				FileDialog dlg = new FileDialog(shell, SWT.MULTI);
-				dlg.setFilterPath(sdir);
-				String f = dlg.open();
-				if (f != null) {
-					omFiles = dlg.getFileNames();
-					omDirectory = dlg.getFilterPath() + File.separator;
-				}
+				ij.gui.DialogParent.run(display, shell -> {
+					FileDialog dlg = new FileDialog(shell, SWT.MULTI);
+					dlg.setFilterPath(sdir);
+					String f = dlg.open();
+					if (f != null) {
+						omFiles = dlg.getFileNames();
+						omDirectory = dlg.getFilterPath() + File.separator;
+					}
+				});
 
 			});
 		} catch (Exception e) {

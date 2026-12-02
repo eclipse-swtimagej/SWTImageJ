@@ -2217,11 +2217,18 @@ public class GenericDialog implements WindowSwt, org.eclipse.swt.events.ModifyLi
 
 	/*
 	 * Centers the shell on the monitor of the active window (e.g., the Bio7
-	 * window), else on the monitor of the mouse pointer.
+	 * window), else on the monitor of the mouse pointer. Standalone as in AWT
+	 * ImageJ (the screen of the ImageJ window).
 	 */
 	private static void centerOnActiveMonitor(Shell dialog) {
 
 		Display display = dialog.getDisplay();
+		/* Standalone as in AWT ImageJ: on the screen of the ImageJ window, at a quarter of the height */
+		org.eclipse.swt.graphics.Point awt = DialogParent.awtLocation(display, dialog.getSize());
+		if(awt != null) {
+			dialog.setLocation(awt);
+			return;
+		}
 		Shell active = display.getActiveShell();
 		org.eclipse.swt.graphics.Rectangle area = null;
 		if(active != null && active != dialog && !active.isDisposed()) {

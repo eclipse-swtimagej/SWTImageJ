@@ -2,7 +2,6 @@
  * Author: Marcel Austenfeld*/
 package ij.gui;
 
-import org.eclipse.jface.dialogs.MessageDialog;
 import org.eclipse.swt.widgets.Display;
 import org.eclipse.swt.widgets.Shell;
 
@@ -15,13 +14,24 @@ public class YesNoCancelDialog {
 
 	private boolean cancelPressed, yesPressed;
 
-	private MessageDialog dialog;
-
 	public YesNoCancelDialog(String title, String msg) {
 		this( title, msg, "  Yes  ", "  No  ");
 	}
 
-	public YesNoCancelDialog( String title, String msg, String yesLabel, String noLabel) {
+	public YesNoCancelDialog(String title, String msg, String yesLabel, String noLabel) {
+		this(null, title, msg, yesLabel, noLabel);
+	}
+
+	/**
+	 * A dialog centered over the given shell (e.g., the image window which asks to
+	 * save its changes). With null (or a hidden shell) the active window, the
+	 * current image window or the ImageJ window is used.
+	 */
+	public YesNoCancelDialog(Shell parent, String title, String msg) {
+		this(parent, title, msg, "  Yes  ", "  No  ");
+	}
+
+	public YesNoCancelDialog(Shell parent, String title, String msg, String yesLabel, String noLabel) {
 		//if (msg.contains("[NON_BLOCKING]")) {
 				//	setModal(false);
 				//	msg = msg.replace("[NON_BLOCKING]", "");
@@ -31,16 +41,10 @@ public class YesNoCancelDialog {
 
 			public void run() {
 
-				if (msg.startsWith("Save")) {
-					dialog = new org.eclipse.jface.dialogs.MessageDialog(new Shell(Display.getDefault()), title, null, msg,
-							org.eclipse.jface.dialogs.MessageDialog.CONFIRM,
-							new String[] { "Save", "Don't Save", "Cancel" }, 0);
-				} else {
-					dialog = new org.eclipse.jface.dialogs.MessageDialog(new Shell(Display.getDefault()), title, null, msg,
-							org.eclipse.jface.dialogs.MessageDialog.CONFIRM,
-							new String[] { yesLabel, noLabel, "Cancel" }, 0);
-				}
-				int result = dialog.open();
+				Shell owner = usable(parent) ? parent : parentShell(Display.getDefault());
+				/* Centered over the parent (embedded) or as in AWT ImageJ (standalone) */
+				String[] buttons = msg.startsWith("Save") ? new String[] { "Save", "Don't Save", "Cancel" } : new String[] { yesLabel, noLabel, "Cancel" };
+				int result = DialogParent.confirm(owner, title, msg, buttons);
 
 				switch (result) {
 				case 0:
@@ -59,6 +63,20 @@ public class YesNoCancelDialog {
 			}
 		});
 
+	}
+
+	/*
+	 * The shell to center the dialog over (a visible one): the active shell, the
+	 * current image window or the ImageJ window. Null centers the dialog on the
+	 * monitor (before: a new invisible shell, so the dialog was at its position,
+	 * at the top left).
+	 */
+	static Shell parentShell(Display display) {
+		return DialogParent.get(display);
+	}
+
+	private static boolean usable(Shell shell) {
+		return DialogParent.usable(shell);
 	}
 
 	/** Returns true if the user dismissed dialog by pressing "Cancel". */

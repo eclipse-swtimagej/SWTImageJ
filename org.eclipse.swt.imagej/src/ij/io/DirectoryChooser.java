@@ -6,7 +6,6 @@ import java.io.File;
 import org.eclipse.swt.SWT;
 import org.eclipse.swt.widgets.DirectoryDialog;
 import org.eclipse.swt.widgets.Display;
-import org.eclipse.swt.widgets.Shell;
 
 import ij.IJ;
 import ij.Macro;
@@ -50,19 +49,20 @@ public class DirectoryChooser {
 
 				public void run() {
 
-					// Shell must be created with style SWT.NO_TRIM
-					Shell shell = new Shell(defaultDis, SWT.NO_TRIM | SWT.ON_TOP);
-					DirectoryDialog dlg = new DirectoryDialog(shell);
-					String defaultDir = OpenDialog.getDefaultDirectory();
-					if(defaultDir != null) {
-						File f = new File(defaultDir);
-						if(IJ.debugMode)
-							IJ.log("DirectoryChooser-setCurrentDir: " + f);
-						dlg.setFilterPath(defaultDir);
-					}
-					dlg.setText(title);
-					dlg.setMessage(title);
-					directory = dlg.open();
+					/* Centered over a visible window (also embedded in Bio7) */
+					ij.gui.DialogParent.run(Display.getDefault(), shell -> {
+						DirectoryDialog dlg = new DirectoryDialog(shell);
+						String defaultDir = OpenDialog.getDefaultDirectory();
+						if(defaultDir != null) {
+							File f = new File(defaultDir);
+							if(IJ.debugMode)
+								IJ.log("DirectoryChooser-setCurrentDir: " + f);
+							dlg.setFilterPath(defaultDir);
+						}
+						dlg.setText(title);
+						dlg.setMessage(title);
+						directory = dlg.open();
+					});
 					directory = IJ.addSeparator(directory);
 					OpenDialog.setDefaultDirectory(directory);
 					/* We print the path of the selected folder! */
@@ -96,18 +96,20 @@ public class DirectoryChooser {
 
 		// Java2.setSystemLookAndFeel();
 		try {
-			Shell shell = new Shell(Display.getDefault(), SWT.NO_TRIM | SWT.ON_TOP);
-			DirectoryDialog dlg = new DirectoryDialog(shell);
-			String defaultDir = OpenDialog.getDefaultDirectory();
-			if(defaultDir != null) {
-				File f = new File(defaultDir);
-				if(IJ.debugMode)
-					IJ.log("DirectoryChooser-setCurrentDir: " + f);
-				dlg.setFilterPath(defaultDir);
-			}
-			dlg.setText(title);
-			dlg.setMessage(title);
-			directory = dlg.open();
+			/* Centered over a visible window (also embedded in Bio7) */
+			ij.gui.DialogParent.run(Display.getDefault(), shell -> {
+				DirectoryDialog dlg = new DirectoryDialog(shell);
+				String defaultDir = OpenDialog.getDefaultDirectory();
+				if(defaultDir != null) {
+					File f = new File(defaultDir);
+					if(IJ.debugMode)
+						IJ.log("DirectoryChooser-setCurrentDir: " + f);
+					dlg.setFilterPath(defaultDir);
+				}
+				dlg.setText(title);
+				dlg.setMessage(title);
+				directory = dlg.open();
+			});
 			directory = IJ.addSeparator(directory);
 			OpenDialog.setDefaultDirectory(directory);
 			/*
@@ -141,18 +143,20 @@ public class DirectoryChooser {
 
 			public void run() {
 
-				Shell shell = new Shell(Display.getDefault(), SWT.NO_TRIM | SWT.ON_TOP);
-				DirectoryDialog dlg = new DirectoryDialog(shell);
-				String defaultDir = OpenDialog.getDefaultDirectory();
-				if(defaultDir != null) {
-					File f = new File(defaultDir);
-					if(IJ.debugMode)
-						IJ.log("DirectoryChooser,setSelectedFile: " + f);
-					dlg.setFilterPath(defaultDir);
-				}
-				dlg.setText(title);
-				dlg.setMessage(title);
-				directory = dlg.open();
+				/* Centered over a visible window (also embedded in Bio7) */
+				ij.gui.DialogParent.run(Display.getDefault(), shell -> {
+					DirectoryDialog dlg = new DirectoryDialog(shell);
+					String defaultDir = OpenDialog.getDefaultDirectory();
+					if(defaultDir != null) {
+						File f = new File(defaultDir);
+						if(IJ.debugMode)
+							IJ.log("DirectoryChooser,setSelectedFile: " + f);
+						dlg.setFilterPath(defaultDir);
+					}
+					dlg.setText(title);
+					dlg.setMessage(title);
+					directory = dlg.open();
+				});
 				directory = IJ.addSeparator(directory);
 				OpenDialog.setDefaultDirectory(directory);
 				/*

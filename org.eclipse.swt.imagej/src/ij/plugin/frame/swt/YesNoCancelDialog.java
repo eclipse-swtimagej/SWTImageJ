@@ -1,6 +1,5 @@
 package ij.plugin.frame.swt;
 
-import org.eclipse.jface.dialogs.MessageDialog;
 import org.eclipse.swt.widgets.Display;
 import org.eclipse.swt.widgets.Shell;
 
@@ -12,7 +11,6 @@ import org.eclipse.swt.widgets.Shell;
 public class YesNoCancelDialog {
 
 	private boolean cancelPressed, yesPressed;
-	private MessageDialog dialog;
 
 	public YesNoCancelDialog(Shell parent, String title, String msg) {
 
@@ -26,12 +24,9 @@ public class YesNoCancelDialog {
 
 			public void run() {
 
-				if(msg.startsWith("Save")) {
-					dialog = new org.eclipse.jface.dialogs.MessageDialog(parent, title, null, msg, org.eclipse.jface.dialogs.MessageDialog.CONFIRM, new String[]{"Save", "Don't Save", "Cancel"}, 0);
-				} else {
-					dialog = new org.eclipse.jface.dialogs.MessageDialog(parent, title, null, msg, org.eclipse.jface.dialogs.MessageDialog.CONFIRM, new String[]{yesLabel, noLabel, "Cancel"}, 0);
-				}
-				int result = dialog.open();
+				/* Centered over the parent (embedded) or as in AWT ImageJ (standalone) */
+				String[] buttons = msg.startsWith("Save") ? new String[]{"Save", "Don't Save", "Cancel"} : new String[]{yesLabel, noLabel, "Cancel"};
+				int result = ij.gui.DialogParent.confirm(ij.gui.DialogParent.usable(parent) ? parent : ij.gui.DialogParent.get(Display.getDefault()), title, msg, buttons);
 				switch(result) {
 					case 0:
 						yesPressed = true;

@@ -6,7 +6,6 @@ import java.io.File;
 import org.eclipse.swt.SWT;
 import org.eclipse.swt.widgets.Display;
 import org.eclipse.swt.widgets.FileDialog;
-import org.eclipse.swt.widgets.Shell;
 
 import ij.IJ;
 import ij.ImagePlus;
@@ -112,14 +111,15 @@ public class SaveDialog {
 
 		Display.getDefault().syncExec(() -> {
 
-			Shell s = new Shell(SWT.ON_TOP);
-			fd = new FileDialog(s, SWT.SAVE);
-			fd.setText("Save");
-			if (defaultName != null)
-				fd.setFileName(defaultName);
-			if (defaultDir != null)
-				fd.setFilterPath(defaultDir);
-			name = fd.open();
+			ij.gui.DialogParent.run(Display.getDefault(), s -> {
+				fd = new FileDialog(s, SWT.SAVE);
+				fd.setText("Save");
+				if (defaultName != null)
+					fd.setFileName(defaultName);
+				if (defaultDir != null)
+					fd.setFilterPath(defaultDir);
+				name = fd.open();
+			});
 			if (name != null) {
 				File file = new File(name);
 				name = file.getName();

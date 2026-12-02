@@ -1,6 +1,5 @@
 package ij.gui;
 
-import org.eclipse.jface.dialogs.MessageDialog;
 import org.eclipse.swt.widgets.Display;
 import org.eclipse.swt.widgets.Shell;
 
@@ -12,7 +11,6 @@ import org.eclipse.swt.widgets.Shell;
 public class SaveChangesDialog {
 
 	private boolean cancelPressed, yesPressed;
-	private MessageDialog dialog;
 
 	public SaveChangesDialog(Shell parent, String fileName) {
 
@@ -34,8 +32,7 @@ public class SaveChangesDialog {
 					else
 						msg = "Save changes to \"" + fileName + "\"?";
 				}
-				dialog = new org.eclipse.jface.dialogs.MessageDialog(parent, title, null, msg, org.eclipse.jface.dialogs.MessageDialog.CONFIRM, new String[]{"Save", "Don't Save", "Cancel"}, 0);
-				int result = dialog.open();
+				int result = DialogParent.confirm(DialogParent.usable(parent) ? parent : DialogParent.get(Display.getDefault()), title, msg, new String[]{"Save", "Don\'t Save", "Cancel"});
 				switch(result) {
 					case 0:
 						yesPressed = true;

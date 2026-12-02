@@ -383,12 +383,13 @@ public class ImageJ implements ImageObserver, ShellListener, org.eclipse.swt.eve
 		file = null;
 		final Display display = Display.getDefault();
 		display.syncExec(() -> {
-			Shell s = new Shell(SWT.ON_TOP);
-			FileDialog fd = new FileDialog(s, SWT.OPEN);
-			fd.setText("Load");
-			String[] filterExt = {"*.*"};
-			fd.setFilterExtensions(filterExt);
-			file = fd.open();
+			ij.gui.DialogParent.run(display, s -> {
+				FileDialog fd = new FileDialog(s, SWT.OPEN);
+				fd.setText("Load");
+				String[] filterExt = {"*.*"};
+				fd.setFilterExtensions(filterExt);
+				file = fd.open();
+			});
 		});
 		return file;
 	}

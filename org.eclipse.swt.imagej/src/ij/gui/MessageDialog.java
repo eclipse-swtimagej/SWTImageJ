@@ -17,14 +17,17 @@ public class MessageDialog {
 
 		Display display = Display.getDefault();
 		display.syncExec(() -> {
-			shell = new Shell(display);
-			MessageBox messageBox = new MessageBox(shell, SWT.ICON_WARNING);
-			messageBox.setText(title);
-			messageBox.setMessage(message);
-			result = messageBox.open();
-			if(result == SWT.OK) {
-				escapePressed = true;
-			}
+			/* Centered over a visible window (also embedded in Bio7) */
+			DialogParent.run(display, parent -> {
+				shell = parent;
+				MessageBox messageBox = new MessageBox(parent, SWT.ICON_WARNING);
+				messageBox.setText(title);
+				messageBox.setMessage(message);
+				result = messageBox.open();
+				if(result == SWT.OK) {
+					escapePressed = true;
+				}
+			});
 		});
 	}
 
