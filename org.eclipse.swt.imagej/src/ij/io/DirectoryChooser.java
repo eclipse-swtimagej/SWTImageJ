@@ -3,7 +3,6 @@ package ij.io;
 import java.awt.EventQueue;
 import java.io.File;
 
-import org.eclipse.swt.SWT;
 import org.eclipse.swt.widgets.DirectoryDialog;
 import org.eclipse.swt.widgets.Display;
 
