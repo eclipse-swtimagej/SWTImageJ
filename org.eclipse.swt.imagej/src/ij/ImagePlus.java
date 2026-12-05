@@ -603,10 +603,25 @@ public class ImagePlus implements ImageObserver, Measurements, Cloneable {
 		}
 		if(ip != null) {
 			disposeImgSwt();
-			imgSwt = ip.createSwtImage();
+			/*
+			 * Large images: the window draws only the visible region (ImageCanvas); the SWT
+			 * image of the whole image is created when needed (getSwtImage()).
+			 */
+			if(!isLargeDisplay())
+				imgSwt = ip.createSwtImage();
 			/* The AWT image (see getImage()) is created again with the new LUT! */
 			img = null;
 		}
+	}
+
+	/*
+	 * A large image (see ImageCanvas.isLargeImage()) which is not a composite: its window
+	 * draws only the visible region, the SWT image of the whole image is created only when
+	 * needed (getSwtImage()).
+	 */
+	private boolean isLargeDisplay() {
+
+		return ImageCanvas.isLargeImage(width, height) && !isComposite();
 	}
 
 	/** Closes the window, if any, that is displaying this image. */
@@ -672,9 +687,12 @@ public class ImagePlus implements ImageObserver, Measurements, Cloneable {
 		}
 		if(Prefs.useInvertingLut && getBitDepth() == 8 && ip != null && !ip.isInvertedLut() && !ip.isColorLut())
 			invertLookupTable();
-		imgSwt = getSwtImage();
+		/* Large images: no SWT image of the whole image (the window draws the visible region) */
+		boolean large = isLargeDisplay();
+		if(!large)
+			imgSwt = getSwtImage();
 		// img = getImage();
-		if((imgSwt != null) && (width >= 0) && (height >= 0)) {
+		if((imgSwt != null || (large && ip != null)) && (width >= 0) && (height >= 0)) {
 			activated = false;
 			int stackSize = getStackSize();
 			if(stackSize > 1) {
@@ -942,7 +960,7 @@ public class ImagePlus implements ImageObserver, Measurements, Cloneable {
 		 * demand (getSwtImage(), e.g., in show()) - an image which is never displayed (e.g.,
 		 * IJ.openImage() in a script) would otherwise leak a not disposed SWT image!
 		 */
-		if(win != null)
+		if(win != null && !isLargeDisplay())
 			this.imgSwt = ip.createSwtImage();
 		if(win != null) {
 			if(dimensionsChanged)
@@ -1024,7 +1042,7 @@ public class ImagePlus implements ImageObserver, Measurements, Cloneable {
 		 * demand (getSwtImage(), e.g., in show()) - an image which is never displayed (e.g.,
 		 * IJ.openImage() in a script) would otherwise leak a not disposed SWT image!
 		 */
-		if(win != null)
+		if(win != null && !isLargeDisplay())
 			this.imgSwt = ip.createSwtImage();
 		if(win != null) {
 			if(dimensionsChanged)

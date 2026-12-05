@@ -31,6 +31,8 @@ public class AppearanceOptions implements PlugIn, DialogListener {
 	private LUT[] luts = getLuts();
 	private int menuFontSize = Menus.getFontSize();
 	private double saveScale = Prefs.getGuiScale();
+	private double viewportMP = ij.gui.ImageCanvas.getViewportMegapixels();
+	private double[] viewportChoices;
 	private boolean redrawn, repainted;
 
  	public void run(String arg) {
@@ -66,6 +68,18 @@ public class AppearanceOptions implements PlugIn, DialogListener {
 		gd.addNumericField("GUI scale (0.5-3.0):", Prefs.getGuiScale(), 2, 5, "");
 		gd.setInsets(2,20,0);
 		gd.addMessage("Set to 1.5 to double size of tool icons, or 2.5 to triple", font);
+		viewportChoices = viewportChoices();
+		String[] labels = new String[viewportChoices.length];
+		int selected = 0;
+		for (int i = 0; i < labels.length; i++) {
+			labels[i] = viewportLabel(viewportChoices[i]);
+			if (viewportChoices[i] == ij.gui.ImageCanvas.getViewportMegapixels())
+				selected = i;
+		}
+		gd.setInsets(5, 0, 0);
+		gd.addChoice("Draw visible region only above:", labels, labels[selected]);
+		gd.setInsets(2, 20, 0);
+		gd.addMessage(viewportHelp(viewportChoices[selected]), font);
 		gd.addHelp(IJ.URL2+"/docs/menus/edit.html#appearance");
 		gd.addDialogListener(this);
 		gd.showDialog();
@@ -77,6 +91,7 @@ public class AppearanceOptions implements PlugIn, DialogListener {
 			Prefs.noBorder = noBorder;
 			Prefs.useInvertingLut = inverting;
 			Prefs.setGuiScale(saveScale);
+			ij.gui.ImageCanvas.setViewportMegapixels(viewportMP);
 			if (redrawn) draw();
 			if (repainted) repaintWindow();
 			Prefs.open100Percent = open100;
@@ -166,6 +181,18 @@ public class AppearanceOptions implements PlugIn, DialogListener {
 			//ImageJ ij = IJ.getInstance();
 		}
 		int rangeIndex2 = gd.getNextChoiceIndex();
+		double mp = viewportChoices[gd.getNextChoiceIndex()];
+		if (mp != ij.gui.ImageCanvas.getViewportMegapixels()) {
+			ij.gui.ImageCanvas.setViewportMegapixels(mp);
+			org.eclipse.swt.widgets.Label help = gd.getMessage();
+			if (help != null)
+				Display.getDefault().syncExec(() -> {
+					if (!help.isDisposed()) {
+						help.setText(viewportHelp(mp));
+						help.getParent().layout(true, true);
+					}
+				});
+		}
 		int range1 = ImagePlus.getDefault16bitRange();
 		int range2 = ContrastAdjuster.set16bitRange(rangeIndex2);
 		ImagePlus imp = WindowManager.getCurrentImage();
@@ -179,6 +206,43 @@ public class AppearanceOptions implements PlugIn, DialogListener {
 		return true;
     }
     
+	/* The offered thresholds; a different value (set by a macro) is added */
+	private static double[] viewportChoices() {
+		double[] c = ij.gui.ImageCanvas.VIEWPORT_CHOICES_MP;
+		double now = ij.gui.ImageCanvas.getViewportMegapixels();
+		for (double v : c)
+			if (v == now)
+				return c;
+		double[] c2 = java.util.Arrays.copyOf(c, c.length + 1);
+		c2[c.length] = now;
+		java.util.Arrays.sort(c2);
+		return c2;
+	}
+
+	/* "100 MP (about 10000 x 10000, default)" */
+	static String viewportLabel(double mp) {
+		long side = Math.round(Math.sqrt(mp * 1e6) / 100) * 100;
+		String n = mp == Math.rint(mp) ? "" + (long)mp : IJ.d2s(mp, 1);
+		boolean listed = false;
+		for (double v : ij.gui.ImageCanvas.VIEWPORT_CHOICES_MP)
+			listed |= v == mp;
+		return n + " MP (about " + side + " x " + side + (mp == ij.gui.ImageCanvas.VIEWPORT_PIXELS / 1e6 ? ", default" : listed ? "" : ", set by macro") + ")";
+	}
+
+	/* What the threshold means (below the choice): always four lines, the dialog keeps its size */
+	static String viewportHelp(double mp) {
+		String which;
+		if (mp <= 4)
+			which = "Nearly all images: fastest update after filters, LUT and display range;\nscrolling and zooming copy the visible region again (about 8 ms).";
+		else if (mp < 100)
+			which = "Medium and large images: faster update after changes;\nsmaller images are drawn as before (whole image converted).";
+		else if (mp == 100)
+			which = "Only very large images; all others are drawn as before\n(the whole image is converted after each change).";
+		else
+			which = "Only huge images. Above 536 million pixels (about 23170 x 23170) SWT\ncannot convert the whole image: those always use the visible region.";
+		return which + "\nDisplay only, the image data is not changed. Images wider or taller\nthan 32767 pixels always use the visible region.";
+	}
+
     private LUT[] getLuts() {
 		ImagePlus imp = WindowManager.getCurrentImage();
 		if (imp==null || imp.getBitDepth()!=16 || !imp.isComposite())

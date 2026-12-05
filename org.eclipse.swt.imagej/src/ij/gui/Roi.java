@@ -2005,12 +2005,14 @@ public class Roi extends Object implements Cloneable, java.io.Serializable, Iter
 
 	void updatePaste() {
 
+		/* Read once: the paint (UI thread) calls this while another thread may end or abort the paste */
+		ImagePlus clipboard = this.clipboard;
 		if(clipboard != null) {
 			imp.getMask();
 			ImageProcessor ip = imp.getProcessor();
 			ip.reset();
 			int xoffset = 0, yoffset = 0;
-			Roi croi = clipboard != null ? clipboard.getRoi() : null;
+			Roi croi = clipboard.getRoi();
 			if(croi != null) {
 				Rectangle r = croi.getBounds();
 				if(r.x < 0)

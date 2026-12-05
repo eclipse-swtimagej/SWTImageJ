@@ -241,6 +241,12 @@ public class PlotCanvas extends ImageCanvas {
 		return hiResImage != null ? hiResImage : super.getDisplaySwtImage();
 	}
 
+	/* A plot is drawn from its own (high-resolution) display image, never from the viewport */
+	@Override
+	protected boolean useViewport() {
+		return false;
+	}
+
 	@Override
 	protected double getDisplayImageScale() {
 		return (plot != null && !plot.isFrozen() && hiDpiAwareRendering

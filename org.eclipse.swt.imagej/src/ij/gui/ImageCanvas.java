@@ -47,6 +47,7 @@ import ij.ImageJ;
 import ij.ImagePlus;
 import ij.Menus;
 import ij.Prefs;
+import ij.WindowManager;
 import ij.macro.MacroRunner;
 import ij.measure.ResultsTable;
 import ij.plugin.PointToolOptions;
@@ -55,7 +56,10 @@ import ij.plugin.frame.Recorder;
 import ij.plugin.frame.RoiManager;
 import ij.plugin.tool.PlugInTool;
 import ij.process.Blitter;
+import ij.process.ByteProcessor;
+import ij.process.ColorProcessor;
 import ij.process.FloatPolygon;
+import ij.process.ImageProcessor;
 import ij.swt.SwtToAwtLegacy;
 import ij.util.Tools;
 
@@ -74,6 +78,30 @@ public class ImageCanvas extends Canvas implements MouseListener, MouseWheelList
 	protected ImagePlus imp;
 	protected Image img; // the image to display!
 	protected boolean imageUpdated;
+	/*
+	 * Large images: the window draws only the visible region (the viewport image, see
+	 * getViewportImage()) instead of an SWT image of the whole image (SWT fails above
+	 * 536,870,911 pixels, cairo on Linux above 32767 pixels on a side). Only the display:
+	 * the pixels of the image are only read.
+	 */
+	public static final long VIEWPORT_PIXELS = 100_000_000L;
+	/*
+	 * The threshold in megapixels (Edit>Options>Appearance, saved in the preferences): images
+	 * with more pixels are drawn from the visible region. Default VIEWPORT_PIXELS (100 MP);
+	 * lower values give smaller images the faster update after a change (filter, LUT,
+	 * display range, threshold), while scrolling and zooming copy the visible region again.
+	 */
+	public static final String VIEWPORT_KEY = "canvas.viewport.mp";
+	/*
+	 * At most 536 MP: SWT cannot create an image of more than 536,870,911 pixels (4 bytes per
+	 * pixel in one Java array), larger images must always use the viewport.
+	 */
+	public static final double VIEWPORT_MIN_MP = 1, VIEWPORT_MAX_MP = 536;
+	/** The values offered in Edit>Options>Appearance (megapixels). */
+	public static final double[] VIEWPORT_CHOICES_MP = {1, 4, 16, 25, 50, 100, 250, 500};
+	private static long viewportPixels = toViewportPixels(Prefs.get(VIEWPORT_KEY, VIEWPORT_PIXELS / 1e6));
+	private Image viewportImage;
+	private String viewportKey;
 	protected Rectangle srcRect;
 	protected int imageWidth, imageHeight;
 	protected int xMouse; // current cursor offscreen x location
@@ -528,7 +556,12 @@ public class ImageCanvas extends Canvas implements MouseListener, MouseWheelList
 		painted = true;
 		Roi roi = imp.getRoi();
 		Overlay overlay = imp.getOverlay();
-		boolean pastePreviewMode = roi != null && roi.clipboard != null;
+		/*
+		 * The paste content is read once: another thread can end or abort the paste
+		 * (Roi.endPaste()/abortPaste() set roi.clipboard to null) while this paint runs.
+		 */
+		ImagePlus pasteClipboard = roi != null ? roi.clipboard : null;
+		boolean pastePreviewMode = pasteClipboard != null;
 		if(!pastePreviewMode) {
 			if(cachedPasteSwtImage != null || cachedBlendedSwtImage != null) {
 				// Paste just ended — dispose all caches and schedule a full repaint to
@@ -553,25 +586,34 @@ public class ImageCanvas extends Canvas implements MouseListener, MouseWheelList
 				if(roi != null)
 					roi.updatePaste();
 			}
-		} else if(cachedPasteSwtImage != null && cachedPasteProcessor != roi.clipboard.getProcessor()) {
+		} else if(cachedPasteSwtImage != null && cachedPasteProcessor != pasteClipboard.getProcessor()) {
 			if(!cachedPasteSwtImage.isDisposed())
 				cachedPasteSwtImage.dispose();
 			cachedPasteSwtImage = null;
 			cachedPasteProcessor = null;
 		}
 		try {
+			boolean viewport = useViewport();
 			if(imageUpdated) {
 				imageUpdated = false;
+				disposeViewportImage();
 				if(img != null) {
 					img.dispose();
 				}
 				imp.updateImage();
 			}
-			img = getDisplaySwtImage();
-			double displayImageScale = getDisplayImageScale();
 			Rectangle max = parent.getClientArea();
 			int width = max.width;
 			int height = max.height;
+			/* The size of the image on the screen (fit to parent: the canvas, anisotropic) */
+			int dw = fitToParent ? width : (int)(srcRect.width * magnification + 0.5);
+			int dh = fitToParent ? height : (int)(srcRect.height * magnification + 0.5);
+			img = viewport ? getViewportImage(dw, dh) : getDisplaySwtImage();
+			/*
+			 * After the image: PlotCanvas creates its high-resolution image in getDisplaySwtImage()
+			 * (the previous one was disposed above when the plot changed), the scale belongs to it.
+			 */
+			double displayImageScale = viewport ? 1.0 : getDisplayImageScale();
 			if(IJ.isMacOSX() || IJ.isLinux()) {
 				if(displayImageScale > 1.0) {
 					/*
@@ -599,16 +641,22 @@ public class ImageCanvas extends Canvas implements MouseListener, MouseWheelList
 				 * the source rect must be scaled up to match its actual pixel dimensions, while
 				 * the destination rect stays the same logical size.
 				 */
-				int sx = (int)Math.round(srcRect.x * displayImageScale);
-				int sy = (int)Math.round(srcRect.y * displayImageScale);
-				int sw = (int)Math.round(srcRect.width * displayImageScale);
-				int sh = (int)Math.round(srcRect.height * displayImageScale);
-				if(fitToParent) {
-					gc.drawImage(img, sx, sy, sw, sh, 0, 0, width, height);
-				}
-				/* Isotropic rendering of the image (as in ImageJ by default)! */
-				else {
-					gc.drawImage(img, sx, sy, sw, sh, 0, 0, (int)(srcRect.width * magnification + 0.5), (int)(srcRect.height * magnification + 0.5));
+				if(viewport) {
+					/* The viewport image is the visible region: drawn whole to its size on the screen */
+					Rectangle b = img.getBounds();
+					gc.drawImage(img, 0, 0, b.width, b.height, 0, 0, dw, dh);
+				} else {
+					int sx = (int)Math.round(srcRect.x * displayImageScale);
+					int sy = (int)Math.round(srcRect.y * displayImageScale);
+					int sw = (int)Math.round(srcRect.width * displayImageScale);
+					int sh = (int)Math.round(srcRect.height * displayImageScale);
+					if(fitToParent) {
+						gc.drawImage(img, sx, sy, sw, sh, 0, 0, width, height);
+					}
+					/* Isotropic rendering of the image (as in ImageJ by default)! */
+					else {
+						gc.drawImage(img, sx, sy, sw, sh, 0, 0, (int)(srcRect.width * magnification + 0.5), (int)(srcRect.height * magnification + 0.5));
+					}
 				}
 			}
 			if(overlay != null)
@@ -616,7 +664,7 @@ public class ImageCanvas extends Canvas implements MouseListener, MouseWheelList
 			if(showAllOverlay != null)
 				drawOverlay(showAllOverlay, g);
 			if(pastePreviewMode) {
-				drawPastePreview(gc, roi);
+				drawPastePreview(gc, roi, pasteClipboard);
 				drawRoi(roi, g);
 			} else if(roi != null)
 				drawRoi(roi, g);
@@ -639,9 +687,9 @@ public class ImageCanvas extends Canvas implements MouseListener, MouseWheelList
 		}
 	}
 
-	private void drawPastePreview(GC gc, Roi roi) {
+	private void drawPastePreview(GC gc, Roi roi, ImagePlus clipboard) {
 
-		ij.process.ImageProcessor clipIp = roi.clipboard.getProcessor();
+		ij.process.ImageProcessor clipIp = clipboard.getProcessor();
 		// Invalidate all caches when the clipboard content itself changes.
 		if(cachedPasteProcessor != clipIp) {
 			if(cachedPasteSwtImage != null && !cachedPasteSwtImage.isDisposed())
@@ -827,6 +875,167 @@ public class ImageCanvas extends Canvas implements MouseListener, MouseWheelList
 	protected double getDisplayImageScale() {
 
 		return 1.0;
+	}
+
+	/** True for a large image (see getViewportMegapixels()): the window draws only the visible region. */
+	public static boolean isLargeImage(int width, int height) {
+
+		return (long)width * height > viewportPixels || width > 32767 || height > 32767;
+	}
+
+	/** The threshold in megapixels above which images are drawn from the visible region (default 100). */
+	public static double getViewportMegapixels() {
+
+		return viewportPixels / 1e6;
+	}
+
+	/**
+	 * Sets the threshold (megapixels, 1 - 536, saved in the preferences) and updates the open
+	 * images. Images with more than 32767 pixels on a side always use the visible region.
+	 */
+	public static void setViewportMegapixels(double mp) {
+
+		long pixels = toViewportPixels(mp);
+		Prefs.set(VIEWPORT_KEY, pixels / 1e6);
+		if(pixels == viewportPixels)
+			return;
+		viewportPixels = pixels;
+		int[] ids = WindowManager.getIDList();
+		if(ids != null) {
+			for(int id : ids) {
+				ImagePlus imp = WindowManager.getImage(id);
+				if(imp != null)
+					imp.updateAndDraw();
+			}
+		}
+	}
+
+	/** For macros: call("ij.gui.ImageCanvas.setViewportMegapixels", "4"); returns the threshold. */
+	public static String setViewportMegapixels(String mp) {
+
+		setViewportMegapixels(Tools.parseDouble(mp, getViewportMegapixels()));
+		return "" + getViewportMegapixels();
+	}
+
+	private static long toViewportPixels(double mp) {
+
+		if(Double.isNaN(mp))
+			mp = VIEWPORT_PIXELS / 1e6;
+		mp = Math.max(VIEWPORT_MIN_MP, Math.min(VIEWPORT_MAX_MP, mp));
+		return Math.round(mp * 1e6);
+	}
+
+	/*
+	 * The viewport is used for large images; not for composite images (they mix their
+	 * channels: a later step) and not for canvases with their own display image (PlotCanvas).
+	 */
+	protected boolean useViewport() {
+
+		return isLargeImage(imageWidth, imageHeight) && !imp.isComposite() && getDisplayImageScale() == 1.0;
+	}
+
+	/**
+	 * The display image of the visible region (srcRect) for dw x dh pixels on the screen
+	 * (public for tests). Zoomed out: one image pixel for each screen pixel (nearest
+	 * neighbour, the pixel under its centre); zoomed in: the pixels of the region (scaled by drawImage as before).
+	 * On a Retina screen one image pixel for each device pixel (2 x 2 per point, see
+	 * getViewportScale()), as the system shows the whole image there. The
+	 * image is only read: its pixels are copied into a new small processor of the same type
+	 * with the LUT and the display range of the image, which creates the SWT image as before
+	 * (createSwtImage). The processor of the image (pixels, ROI, snapshot, LUT) is not changed.
+	 * Kept until the region, the size or the image changes.
+	 */
+	public Image getViewportImage(int dw, int dh) {
+
+		ImageProcessor ip = imp.getProcessor();
+		int scale = getViewportScale();
+		int vw = Math.max(1, Math.min(srcRect.width, dw * scale));
+		int vh = Math.max(1, Math.min(srcRect.height, dh * scale));
+		String key = srcRect + " " + vw + "x" + vh + " " + System.identityHashCode(ip.getPixels());
+		if(viewportImage != null && !viewportImage.isDisposed() && key.equals(viewportKey))
+			return viewportImage;
+		disposeViewportImage();
+		ImageProcessor vp = getViewportProcessor(ip, srcRect.x, srcRect.y, srcRect.width, srcRect.height, vw, vh);
+		viewportImage = vp.createSwtImage();
+		viewportKey = key;
+		return viewportImage;
+	}
+
+	/**
+	 * Device pixels per point for the viewport image: 2 on a Retina screen (macOS), else 1.
+	 * The viewport image is then sampled for each device pixel and drawn into the window at
+	 * half its size, which macOS maps 1:1 to the device pixels (no interpolation), as it
+	 * draws the whole image of smaller images. Not on Windows and Linux: there SWT scales an
+	 * image from ImageData to the monitor zoom itself (not tested with the viewport yet).
+	 */
+	protected int getViewportScale() {
+
+		if(!IJ.isMacOSX() || isDisposed())
+			return 1;
+		int zoom = getMonitor() != null ? getMonitor().getZoom() : DPIUtil.getDeviceZoom();
+		return zoom >= 200 ? 2 : 1;
+	}
+
+	/**
+	 * The region (x, y, w, h) of the image sampled to vw x vh pixels (nearest neighbour: the
+	 * pixel under the centre of each screen pixel, in 32.32 fixed point as Java2D in AWT ImageJ)
+	 * in a new processor of the same type, with the LUT, the display range and the threshold
+	 * of the image. Only reads ip.
+	 */
+	public static ImageProcessor getViewportProcessor(ImageProcessor ip, int x0, int y0, int w, int h, int vw, int vh) {
+
+		ImageProcessor vp = ip.createProcessor(vw, vh);
+		Object src = ip.getPixels();
+		Object dst = vp.getPixels();
+		long width = ip.getWidth();
+		/* The step and the first sample (half a step) in 32.32 fixed point */
+		long incX = ((long)w << 32) / vw;
+		long incY = ((long)h << 32) / vh;
+		int[] xs = new int[vw];
+		for(int x = 0; x < vw; x++)
+			xs[x] = x0 + (int)((incX / 2 + x * incX) >> 32);
+		for(int y = 0; y < vh; y++) {
+			int row = (int)((y0 + ((incY / 2 + y * incY) >> 32)) * width);
+			int k = y * vw;
+			if(src instanceof byte[] s)
+				for(int x = 0; x < vw; x++)
+					((byte[])dst)[k + x] = s[row + xs[x]];
+			else if(src instanceof short[] s)
+				for(int x = 0; x < vw; x++)
+					((short[])dst)[k + x] = s[row + xs[x]];
+			else if(src instanceof float[] s)
+				for(int x = 0; x < vw; x++)
+					((float[])dst)[k + x] = s[row + xs[x]];
+			else if(src instanceof int[] s)
+				for(int x = 0; x < vw; x++)
+					((int[])dst)[k + x] = s[row + xs[x]];
+			else if(src instanceof double[] s)
+				for(int x = 0; x < vw; x++)
+					((double[])dst)[k + x] = s[row + xs[x]];
+		}
+		/*
+		 * The display. 8-bit: the current LUT of the image, which contains its display range and
+		 * the red of a threshold (getColorModel() would be the base LUT). 16 and 32-bit: the LUT,
+		 * the display range (scales them to 8-bit) and the threshold (its red is applied when the
+		 * 8-bit image is created).
+		 */
+		if(ip instanceof ByteProcessor)
+			vp.setColorModel(ip.getCurrentColorModel());
+		else if(!(ip instanceof ColorProcessor)) {
+			vp.setColorModel(ip.getColorModel());
+			vp.setMinAndMax(ip.getMin(), ip.getMax());
+			if(ip.getMinThreshold() != ImageProcessor.NO_THRESHOLD)
+				vp.setThreshold(ip.getMinThreshold(), ip.getMaxThreshold(), ip.getLutUpdateMode());
+		}
+		return vp;
+	}
+
+	private void disposeViewportImage() {
+
+		if(viewportImage != null && !viewportImage.isDisposed())
+			viewportImage.dispose();
+		viewportImage = null;
+		viewportKey = null;
 	}
 
 	private void setInterpolation(Graphics g, boolean interpolate) {
@@ -3182,6 +3391,7 @@ public class ImageCanvas extends Canvas implements MouseListener, MouseWheelList
 		if(cachedBlendedSwtImage != null && !cachedBlendedSwtImage.isDisposed()) {
 			cachedBlendedSwtImage.dispose();
 		}
+		disposeViewportImage();
 	}
 
 	@Override
