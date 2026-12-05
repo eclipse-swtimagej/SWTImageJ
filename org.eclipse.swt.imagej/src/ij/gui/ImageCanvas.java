@@ -988,7 +988,12 @@ public class ImageCanvas extends Canvas implements MouseListener, MouseWheelList
 		Object src = ip.getPixels();
 		Object dst = vp.getPixels();
 		long width = ip.getWidth();
-		/* The step and the first sample (half a step) in 32.32 fixed point */
+		/*
+		 * The step and the first sample (half a step) in 32.32 fixed point. Where the centre of a
+		 * screen pixel lies exactly on the border of two image pixels (e.g. 1600 -> 1200 at 37.5 %),
+		 * the rounded step takes the left/upper one, as Java2D in AWT ImageJ does (tested: at most
+		 * 2 columns differ). The exact rule floor((i + 0.5) * w / vw) would take the other one.
+		 */
 		long incX = ((long)w << 32) / vw;
 		long incY = ((long)h << 32) / vh;
 		int[] xs = new int[vw];
