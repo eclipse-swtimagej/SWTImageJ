@@ -48,6 +48,8 @@ public class CompositeImage extends ImagePlus {
 	int currentSlice = 1;
 	int currentFrame = 1;
 	boolean singleChannel;
+	/* Counts the updates of the display (channels, LUTs, display ranges, mode, position): the key of the viewport image */
+	private volatile int displayVersion;
 	boolean[] active = new boolean[MAX_CHANNELS];
 	int mode = COLOR;
 	int bitDepth;
@@ -129,7 +131,7 @@ public class CompositeImage extends ImagePlus {
 	public Image getImage() {
 
 		return inUiThread(() -> {
-			updateImage();
+			updateImage(true);
 			if(ip == null)
 				return null;
 			if(mode != IJ.COMPOSITE || rgbPixels == null)
@@ -147,7 +149,7 @@ public class CompositeImage extends ImagePlus {
 		/* Also if it has been disposed (see ImagePlus.getSwtImage()) */
 		org.eclipse.swt.graphics.Image image = imgSwt;
 		if(image == null || image.isDisposed()) {
-			updateImage();
+			updateImage(true);
 			image = imgSwt;
 		}
 		return image;
@@ -277,6 +279,20 @@ public class CompositeImage extends ImagePlus {
 	@Override
 	public synchronized void updateImage() {
 
+		updateImage(!isLargeDisplay());
+	}
+
+	/*
+	 * full: the display image of the whole image (the RGB pixels of the channels mixed, the SWT
+	 * image). Else (a large image, see ImageCanvas.isLargeImage()) only the state of the channels
+	 * is updated: the window draws the visible region (getViewportComposite()), the whole image
+	 * is created when it is requested (getImage(), getSwtImage()).
+	 */
+	private synchronized void updateImage(boolean full) {
+
+		displayVersion++;
+		if(!full)
+			releaseDisplayImage();
 		int imageSize = width * height;
 		int nChannels = getNChannels();
 		int redValue, greenValue, blueValue;
@@ -307,7 +323,7 @@ public class CompositeImage extends ImagePlus {
 					active[i] = i == currentChannel ? true : false;
 				Channels.updateChannels();
 			}
-			if(ip != null) {
+			if(ip != null && full) {
 				// img = ip.createImage();
 				/*
 				 * if (imgSwt != null && !imgSwt.isDisposed()) {
@@ -326,7 +342,7 @@ public class CompositeImage extends ImagePlus {
 				disposeSwt(swtImage);
 				swtImage = null;
 			}
-			if(ip != null) {
+			if(ip != null && full) {
 				// img = ip.createImage();
 				/*
 				 * if (imgSwt != null && !imgSwt.isDisposed()) {
@@ -363,6 +379,15 @@ public class CompositeImage extends ImagePlus {
 			for(int i = 0; i < nChannels; ++i)
 				cip[i].setPixels(getImageStack().getProcessor(position + i).getPixels());
 		}
+		if(!full) {
+			/* The state which the mixing below sets, without the RGB pixels of the whole image */
+			if(cip == null)
+				return;
+			cip[currentChannel].setMinAndMax(ip.getMin(), ip.getMax());
+			syncChannelRanges();
+			singleChannel = false;
+			return;
+		}
 		if(rgbPixels == null) {
 			rgbPixels = new int[imageSize];
 			newPixels = true;
@@ -375,16 +400,7 @@ public class CompositeImage extends ImagePlus {
 			rgbSwtImage = null;
 		}
 		cip[currentChannel].setMinAndMax(ip.getMin(), ip.getMax());
-		int projectionMode = ImageProcessor.SUM_PROJECTION;
-		String prop = getProp("CompositeProjection");
-		if(prop != null) {
-			if(prop.contains("Max") || prop.contains("max"))
-				projectionMode = ImageProcessor.MAX_PROJECTION;
-			else if(prop.contains("Min") || prop.contains("min"))
-				projectionMode = ImageProcessor.MIN_PROJECTION;
-			else if(prop.contains("Invert") || prop.contains("invert"))
-				projectionMode = ImageProcessor.INVERT_PROJECTION;
-		}
+		int projectionMode = getProjectionMode();
 		long t0 = IJ.debugMode ? System.nanoTime() : 0L;
 		if(singleChannel && nChannels <= 3) {
 			switch(currentChannel) {
@@ -399,20 +415,11 @@ public class CompositeImage extends ImagePlus {
 					break;
 			}
 		} else if(projectionMode == ImageProcessor.INVERT_PROJECTION) {
-			makeInvertedComposite(active);
+			makeInvertedComposite(cip, width, height, active, rgbPixels);
 		} else {
 			if(cip == null)
 				return;
-			if(syncChannels) {
-				ImageProcessor ip2 = getProcessor();
-				double min = ip2.getMin(), max = ip2.getMax();
-				for(int i = 0; i < nChannels; i++) {
-					cip[i].setMinAndMax(min, max);
-					lut[i].min = min;
-					lut[i].max = max;
-				}
-				syncChannels = false;
-			}
+			syncChannelRanges();
 			if(active[0])
 				cip[0].updateComposite(rgbPixels, ImageProcessor.SET_FIRST_CHANNEL);
 			else {
@@ -439,14 +446,96 @@ public class CompositeImage extends ImagePlus {
 		singleChannel = false;
 	}
 
+	/* The projection of the channels (property "CompositeProjection"): sum (default), max, min or invert */
+	private int getProjectionMode() {
+
+		int projectionMode = ImageProcessor.SUM_PROJECTION;
+		String prop = getProp("CompositeProjection");
+		if(prop != null) {
+			if(prop.contains("Max") || prop.contains("max"))
+				projectionMode = ImageProcessor.MAX_PROJECTION;
+			else if(prop.contains("Min") || prop.contains("min"))
+				projectionMode = ImageProcessor.MIN_PROJECTION;
+			else if(prop.contains("Invert") || prop.contains("invert"))
+				projectionMode = ImageProcessor.INVERT_PROJECTION;
+		}
+		return projectionMode;
+	}
+
+	/* All channels with the display range of the current one (updateAllChannelsAndDraw()) */
+	private void syncChannelRanges() {
+
+		if(!syncChannels || cip == null)
+			return;
+		ImageProcessor ip2 = getProcessor();
+		double min = ip2.getMin(), max = ip2.getMax();
+		for(int i = 0; i < getNChannels() && i < cip.length; i++) {
+			cip[i].setMinAndMax(min, max);
+			lut[i].min = min;
+			lut[i].max = max;
+		}
+		syncChannels = false;
+	}
+
+	/* A large image: the SWT image of the whole image (created on request) is outdated */
+	private void releaseDisplayImage() {
+
+		org.eclipse.swt.graphics.Image old = imgSwt;
+		imgSwt = null;
+		if(old != null && old != swtImage && old != rgbSwtImage)
+			disposeSwt(old);
+	}
+
+	/**
+	 * Counts the updates of the display (channels, LUTs, display ranges, mode, position). The
+	 * window draws the viewport image again when it changes.
+	 */
+	public int getDisplayVersion() {
+
+		return displayVersion;
+	}
+
+	/**
+	 * The viewport of a composite in the composite mode: the region (x, y, w, h) of the image,
+	 * each channel sampled to vw x vh pixels (nearest neighbour, see
+	 * ImageCanvas.getViewportProcessor()) and the channels mixed as in updateImage() (sum, max,
+	 * min or inverted, the active channels). Returns null in the other modes, with one channel or
+	 * RGB stacks: then the processor is drawn.
+	 */
+	public synchronized ImageProcessor getViewportComposite(int x, int y, int w, int h, int vw, int vh) {
+
+		int nChannels = getNChannels();
+		if(mode != COMPOSITE || nChannels == 1 || cip == null || nChannels > cip.length)
+			return null;
+		syncChannelRanges();
+		int projectionMode = getProjectionMode();
+		ImageProcessor[] vcip = new ImageProcessor[nChannels];
+		for(int i = 0; i < nChannels; i++) {
+			/* The inverted composite reads all channels */
+			if(active[i] || projectionMode == ImageProcessor.INVERT_PROJECTION)
+				vcip[i] = ij.gui.ImageCanvas.getViewportProcessor(cip[i], x, y, w, h, vw, vh);
+		}
+		int[] rgb = new int[vw * vh];
+		if(projectionMode == ImageProcessor.INVERT_PROJECTION) {
+			makeInvertedComposite(vcip, vw, vh, active, rgb);
+		} else {
+			if(active[0])
+				vcip[0].updateComposite(rgb, ImageProcessor.SET_FIRST_CHANNEL);
+			else if(projectionMode == ImageProcessor.MIN_PROJECTION)
+				java.util.Arrays.fill(rgb, 0xffffff);
+			for(int i = 1; i < nChannels; i++)
+				if(active[i])
+					vcip[i].updateComposite(rgb, projectionMode);
+		}
+		return new ColorProcessor(vw, vh, rgb);
+	}
+
 	// Creates multi-channel composite view with inverted LUTs
 	// https://forum.image.sc/t/multi-channel-composite-view-with-inverted-luts-in-imagej-fiji/61163
 	// Peter Haub, 12'2021
-	private void makeInvertedComposite(boolean[] chnActive) {
+	private void makeInvertedComposite(ImageProcessor[] cip, int w, int h, boolean[] chnActive, int[] rgbPixels) {
 
 		int bitDepth = getBitDepth();
-		int w = getWidth();
-		int h = getHeight();
 		int nChn = getNChannels();
 		int nChnActive = 0;
 		for(int c = 0; c < nChn; c++) {

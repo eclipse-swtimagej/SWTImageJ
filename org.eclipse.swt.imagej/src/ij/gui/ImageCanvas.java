@@ -46,6 +46,7 @@ import org.jfree.swt.SWTUtils;
 
 import ij.IJ;
 import ij.ImageJ;
+import ij.CompositeImage;
 import ij.ImagePlus;
 import ij.Menus;
 import ij.Prefs;
@@ -933,12 +934,13 @@ public class ImageCanvas extends Canvas implements MouseListener, MouseWheelList
 	}
 
 	/*
-	 * The viewport is used for large images; not for composite images (they mix their
-	 * channels: a later step) and not for canvases with their own display image (PlotCanvas).
+	 * The viewport is used for large images (composite images: their channels are mixed in the
+	 * visible region, see CompositeImage.getViewportComposite()); not for canvases with their
+	 * own display image (PlotCanvas).
 	 */
 	protected boolean useViewport() {
 
-		return isLargeImage(imageWidth, imageHeight) && !imp.isComposite() && getDisplayImageScale() == 1.0;
+		return isLargeImage(imageWidth, imageHeight) && getDisplayImageScale() == 1.0;
 	}
 
 	/**
@@ -961,11 +963,11 @@ public class ImageCanvas extends Canvas implements MouseListener, MouseWheelList
 		int scale = getViewportScale();
 		int vw = Math.max(1, Math.min(srcRect.width, dw * scale));
 		int vh = Math.max(1, Math.min(srcRect.height, dh * scale));
-		String key = srcRect + " " + vw + "x" + vh + " " + System.identityHashCode(ip.getPixels());
+		String key = srcRect + " " + vw + "x" + vh + " " + getViewportContentKey(ip);
 		if(viewportImage != null && !viewportImage.isDisposed() && key.equals(viewportKey))
 			return viewportImage;
 		disposeViewportImage();
-		ImageProcessor vp = getViewportProcessor(ip, srcRect.x, srcRect.y, srcRect.width, srcRect.height, vw, vh);
+		ImageProcessor vp = sampleViewport(ip, vw, vh);
 		viewportImage = vp.createSwtImage();
 		viewportKey = key;
 		return viewportImage;
@@ -975,8 +977,7 @@ public class ImageCanvas extends Canvas implements MouseListener, MouseWheelList
 	 * Device pixels per point for the viewport image: 2 on a Retina screen (macOS), else 1.
 	 * The viewport image is then sampled for each device pixel and drawn into the window at
 	 * half its size, which macOS maps 1:1 to the device pixels (no interpolation), as it
-	 * draws the whole image of smaller images. Not on Windows and Linux: there SWT scales an
-	 * image from ImageData to the monitor zoom itself (not tested with the viewport yet).
+	 * draws the whole image of smaller images. Windows and Linux: see getViewportDeviceZoom().
 	 */
 	protected int getViewportScale() {
 
@@ -1015,11 +1016,11 @@ public class ImageCanvas extends Canvas implements MouseListener, MouseWheelList
 		int pw = Math.max(1, dw), ph = Math.max(1, dh);
 		int vw = Math.max(1, (int)Math.round(pw * zoom / 100.0));
 		int vh = Math.max(1, (int)Math.round(ph * zoom / 100.0));
-		String key = srcRect + " " + pw + "x" + ph + " zoom " + zoom + " " + System.identityHashCode(ip.getPixels());
+		String key = srcRect + " " + pw + "x" + ph + " zoom " + zoom + " " + getViewportContentKey(ip);
 		if(viewportImage != null && !viewportImage.isDisposed() && key.equals(viewportKey))
 			return viewportImage;
 		disposeViewportImage();
-		ImageProcessor vp = getViewportProcessor(ip, srcRect.x, srcRect.y, srcRect.width, srcRect.height, vw, vh);
+		ImageProcessor vp = sampleViewport(ip, vw, vh);
 		/* The display data directly (no SWT image of the sampled region in between) */
 		ImageData device = vp.createSwtImageData();
 		/* SWT needs the data at 100 % when the image is created */
@@ -1033,6 +1034,30 @@ public class ImageCanvas extends Canvas implements MouseListener, MouseWheelList
 		});
 		viewportKey = key;
 		return viewportImage;
+	}
+
+	/*
+	 * The visible region (srcRect) sampled to vw x vh pixels: the channels of a composite mixed
+	 * (composite mode), else the processor (also the current channel in the color and grayscale
+	 * modes of a composite: it has the LUT and the display range of its channel).
+	 */
+	private ImageProcessor sampleViewport(ImageProcessor ip, int vw, int vh) {
+
+		if(imp instanceof CompositeImage) {
+			ImageProcessor vp = ((CompositeImage)imp).getViewportComposite(srcRect.x, srcRect.y, srcRect.width, srcRect.height, vw, vh);
+			if(vp != null)
+				return vp;
+		}
+		return getViewportProcessor(ip, srcRect.x, srcRect.y, srcRect.width, srcRect.height, vw, vh);
+	}
+
+	/* The content of the viewport image: the pixels, for a composite also its display state */
+	private String getViewportContentKey(ImageProcessor ip) {
+
+		String key = Integer.toString(System.identityHashCode(ip.getPixels()));
+		if(imp instanceof CompositeImage)
+			key += " v" + ((CompositeImage)imp).getDisplayVersion();
+		return key;
 	}
 
 	/**

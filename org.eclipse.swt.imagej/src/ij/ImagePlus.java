@@ -615,13 +615,13 @@ public class ImagePlus implements ImageObserver, Measurements, Cloneable {
 	}
 
 	/*
-	 * A large image (see ImageCanvas.isLargeImage()) which is not a composite: its window
-	 * draws only the visible region, the SWT image of the whole image is created only when
-	 * needed (getSwtImage()).
+	 * A large image (see ImageCanvas.isLargeImage()): its window draws only the visible region,
+	 * the SWT image of the whole image is created only when needed (getSwtImage()). Composite
+	 * images mix only the visible region of their channels (CompositeImage).
 	 */
-	private boolean isLargeDisplay() {
+	protected boolean isLargeDisplay() {
 
-		return ImageCanvas.isLargeImage(width, height) && !isComposite();
+		return ImageCanvas.isLargeImage(width, height);
 	}
 
 	/** Closes the window, if any, that is displaying this image. */
