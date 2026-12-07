@@ -2718,6 +2718,29 @@ public abstract class ImageProcessor implements Cloneable {
 	/** Returns a copy of this image is the form of an SWT Image. */
 	public abstract org.eclipse.swt.graphics.Image createSwtImage();
 
+	/**
+	 * Returns the image data of what createSwtImage() shows (LUT, display range, threshold),
+	 * without creating an SWT image, e.g. for an ImageDataProvider (the viewport of large
+	 * images on a scaled monitor). This default gets it from createSwtImage().
+	 */
+	public org.eclipse.swt.graphics.ImageData createSwtImageData() {
+
+		return createSwtImage().getImageData(100);
+	}
+
+	/* The image data of 8-bit display pixels with an indexed colour model (see createSwtImageData()) */
+	static org.eclipse.swt.graphics.ImageData indexedSwtImageData(int width, int height, IndexColorModel colorModel, byte[] pixels8) {
+
+		int size = colorModel.getMapSize();
+		org.eclipse.swt.graphics.RGB[] rgbs = new org.eclipse.swt.graphics.RGB[size];
+		for(int i = 0; i < size; i++)
+			rgbs[i] = new org.eclipse.swt.graphics.RGB(colorModel.getRed(i) & 0xFF, colorModel.getGreen(i) & 0xFF, colorModel.getBlue(i) & 0xFF);
+		org.eclipse.swt.graphics.ImageData data = new org.eclipse.swt.graphics.ImageData(width, height, colorModel.getPixelSize(),
+				new org.eclipse.swt.graphics.PaletteData(rgbs));
+		data.setPixels(0, 0, width * height, pixels8, 0);
+		return data;
+	}
+
 	/** Returns this image as a BufferedImage. */
 	public BufferedImage getBufferedImage() {
 

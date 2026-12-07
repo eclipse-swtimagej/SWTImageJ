@@ -29,6 +29,8 @@ import org.eclipse.swt.events.PaintEvent;
 import org.eclipse.swt.events.PaintListener;
 import org.eclipse.swt.graphics.GC;
 import org.eclipse.swt.graphics.Image;
+import org.eclipse.swt.graphics.ImageData;
+import org.eclipse.swt.graphics.ImageDataProvider;
 import org.eclipse.swt.graphics.Point;
 import org.eclipse.swt.graphics.Rectangle;
 import org.eclipse.swt.imagej.editor.ExtendedPopupMenu;
@@ -60,6 +62,7 @@ import ij.process.ByteProcessor;
 import ij.process.ColorProcessor;
 import ij.process.FloatPolygon;
 import ij.process.ImageProcessor;
+import ij.process.IntProcessor;
 import ij.swt.SwtToAwtLegacy;
 import ij.util.Tools;
 
@@ -644,7 +647,11 @@ public class ImageCanvas extends Canvas implements MouseListener, MouseWheelList
 				if(viewport) {
 					/* The viewport image is the visible region: drawn whole to its size on the screen */
 					Rectangle b = img.getBounds();
-					gc.drawImage(img, 0, 0, b.width, b.height, 0, 0, dw, dh);
+					if(b.width == dw && b.height == dh)
+						/* Windows, Linux with a monitor zoom: sampled for each device pixel, drawn 1:1 */
+						gc.drawImage(img, 0, 0);
+					else
+						gc.drawImage(img, 0, 0, b.width, b.height, 0, 0, dw, dh);
 				} else {
 					int sx = (int)Math.round(srcRect.x * displayImageScale);
 					int sy = (int)Math.round(srcRect.y * displayImageScale);
@@ -948,6 +955,9 @@ public class ImageCanvas extends Canvas implements MouseListener, MouseWheelList
 	public Image getViewportImage(int dw, int dh) {
 
 		ImageProcessor ip = imp.getProcessor();
+		int zoom = getViewportDeviceZoom();
+		if(zoom != 100)
+			return getDeviceViewportImage(ip, dw, dh, zoom);
 		int scale = getViewportScale();
 		int vw = Math.max(1, Math.min(srcRect.width, dw * scale));
 		int vh = Math.max(1, Math.min(srcRect.height, dh * scale));
@@ -977,6 +987,55 @@ public class ImageCanvas extends Canvas implements MouseListener, MouseWheelList
 	}
 
 	/**
+	 * Windows and Linux with a monitor zoom other than 100 % (e.g. 150 %, 200 %, GDK_SCALE=2):
+	 * the zoom of the viewport image in device pixels, else 100 (macOS: see getViewportScale()).
+	 * SWT would scale an image made from ImageData to the monitor zoom itself, from the samples
+	 * per point (half the detail at 200 % when zoomed out; on Windows also smoothly, blurred at
+	 * 100 % image zoom). With an interpolated zoomed-in image (Edit>Options>Appearance) the
+	 * previous drawing is kept.
+	 */
+	protected int getViewportDeviceZoom() {
+
+		if(IJ.isMacOSX() || isDisposed() || (Prefs.interpolateScaledImages && magnification > 1.0))
+			return 100;
+		int zoom = getMonitor() != null ? getMonitor().getZoom() : DPIUtil.getDeviceZoom();
+		return zoom > 0 ? zoom : 100;
+	}
+
+	/*
+	 * The viewport image for a monitor zoom other than 100 % (Windows, Linux): the visible region
+	 * sampled for each device pixel of the dw x dh points on the screen (also when zoomed in:
+	 * nearest neighbour at the device pixel centres, as Java2D in AWT ImageJ), given to SWT as
+	 * the image data of this zoom. The image has dw x dh points and is drawn 1:1 (no scaling
+	 * by SWT or the system). Other zooms (e.g. the window on another monitor) are derived from
+	 * the device data (nearest neighbour) until the next repaint samples them again.
+	 */
+	private Image getDeviceViewportImage(ImageProcessor ip, int dw, int dh, int zoom) {
+
+		int pw = Math.max(1, dw), ph = Math.max(1, dh);
+		int vw = Math.max(1, (int)Math.round(pw * zoom / 100.0));
+		int vh = Math.max(1, (int)Math.round(ph * zoom / 100.0));
+		String key = srcRect + " " + pw + "x" + ph + " zoom " + zoom + " " + System.identityHashCode(ip.getPixels());
+		if(viewportImage != null && !viewportImage.isDisposed() && key.equals(viewportKey))
+			return viewportImage;
+		disposeViewportImage();
+		ImageProcessor vp = getViewportProcessor(ip, srcRect.x, srcRect.y, srcRect.width, srcRect.height, vw, vh);
+		/* The display data directly (no SWT image of the sampled region in between) */
+		ImageData device = vp.createSwtImageData();
+		/* SWT needs the data at 100 % when the image is created */
+		ImageData points = device.scaledTo(pw, ph);
+		viewportImage = new Image(getDisplay(), (ImageDataProvider)z -> {
+			if(z == zoom)
+				return device;
+			if(z == 100)
+				return points;
+			return device.scaledTo(Math.max(1, (int)Math.round(pw * z / 100.0)), Math.max(1, (int)Math.round(ph * z / 100.0)));
+		});
+		viewportKey = key;
+		return viewportImage;
+	}
+
+	/**
 	 * The region (x, y, w, h) of the image sampled to vw x vh pixels (nearest neighbour: the
 	 * pixel under the centre of each screen pixel, in 32.32 fixed point as Java2D in AWT ImageJ)
 	 * in a new processor of the same type, with the LUT, the display range and the threshold
@@ -984,7 +1043,8 @@ public class ImageCanvas extends Canvas implements MouseListener, MouseWheelList
 	 */
 	public static ImageProcessor getViewportProcessor(ImageProcessor ip, int x0, int y0, int w, int h, int vw, int vh) {
 
-		ImageProcessor vp = ip.createProcessor(vw, vh);
+		// IntProcessor: createProcessor() of ColorProcessor would give an RGB image
+		ImageProcessor vp = ip instanceof IntProcessor ? new IntProcessor(vw, vh) : ip.createProcessor(vw, vh);
 		Object src = ip.getPixels();
 		Object dst = vp.getPixels();
 		long width = ip.getWidth();
@@ -1026,7 +1086,10 @@ public class ImageCanvas extends Canvas implements MouseListener, MouseWheelList
 		 */
 		if(ip instanceof ByteProcessor)
 			vp.setColorModel(ip.getCurrentColorModel());
-		else if(!(ip instanceof ColorProcessor)) {
+		else if(ip instanceof IntProcessor) { // LUT and display range (no threshold for ColorProcessor types)
+			vp.setColorModel(ip.getColorModel());
+			vp.setMinAndMax(ip.getMin(), ip.getMax());
+		} else if(!(ip instanceof ColorProcessor)) {
 			vp.setColorModel(ip.getColorModel());
 			vp.setMinAndMax(ip.getMin(), ip.getMax());
 			if(ip.getMinThreshold() != ImageProcessor.NO_THRESHOLD)

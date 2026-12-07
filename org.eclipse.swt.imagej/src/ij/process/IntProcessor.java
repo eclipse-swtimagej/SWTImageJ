@@ -13,6 +13,7 @@ import org.eclipse.swt.graphics.Device;
 import org.eclipse.swt.graphics.ImageData;
 import org.eclipse.swt.graphics.PaletteData;
 import org.eclipse.swt.graphics.RGB;
+import org.eclipse.swt.widgets.Display;
 
 /** This is an extended ColorProcessor that supports signed 32-bit int images. */
 public class IntProcessor extends ColorProcessor {
@@ -69,8 +70,31 @@ public class IntProcessor extends ColorProcessor {
 		return createBufferedImage();
 	}
 
+	/** Create an 8-bit SWT image by scaling pixels in the range min-max to 0-255 (not the RGB image of ColorProcessor). */
+	@Override
+	public org.eclipse.swt.graphics.Image createSwtImage() {
+
+		return createSwtImage(Display.getDefault());
+	}
+
 	/** Create an 8-bit SWT image by scaling pixels in the range min-max to 0-255. */
 	public org.eclipse.swt.graphics.Image createSwtImage(Device device) {
+
+		update8BitPixels();
+		return createImageSwt(device);
+	}
+
+	/** The image data of createSwtImage() without an SWT image. */
+	@Override
+	public ImageData createSwtImageData() {
+
+		update8BitPixels();
+		lutAnimation = false;
+		return indexedSwtImageData(width, height, (IndexColorModel)cm, pixels8);
+	}
+
+	/* The 8-bit display pixels (display range, threshold) of createSwtImage() and createSwtImageData() */
+	private void update8BitPixels() {
 
 		if(!minMaxSet)
 			findMinAndMax();
@@ -102,7 +126,6 @@ public class IntProcessor extends ColorProcessor {
 				}
 			}
 		}
-		return createImageSwt(device);
 	}
 
 	// creates 8-bit image by linearly scaling from float to 8-bits
@@ -154,7 +177,7 @@ public class IntProcessor extends ColorProcessor {
 			}
 			PaletteData palette = new PaletteData(rgbs);
 			ImageData data = new ImageData(getWidth(), getHeight(), colorModel.getPixelSize(), palette);
-			data.setPixels(0, 0, width * height, pixels, 0);
+			data.setPixels(0, 0, width * height, pixels8, 0);
 			/* imageSwt variable in abstract superclass! */
 			imageSwt = new org.eclipse.swt.graphics.Image(device, data);
 			cmSwt = cm;
@@ -244,6 +267,24 @@ public class IntProcessor extends ColorProcessor {
 		this.min = min;
 		this.max = max;
 		minMaxSet = true;
+	}
+
+	/** Returns the smallest displayed pixel value (calculated on first use, as in DoubleProcessor). */
+	@Override
+	public double getMin() {
+
+		if(!minMaxSet)
+			findMinAndMax();
+		return super.getMin();
+	}
+
+	/** Returns the largest displayed pixel value (calculated on first use, as in DoubleProcessor). */
+	@Override
+	public double getMax() {
+
+		if(!minMaxSet)
+			findMinAndMax();
+		return super.getMax();
 	}
 
 	@Override

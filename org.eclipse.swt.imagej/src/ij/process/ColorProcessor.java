@@ -202,6 +202,15 @@ public class ColorProcessor extends ImageProcessor {
 		return createImageSwt();
 	}
 
+	/** The image data of createSwtImage() without an SWT image. */
+	@Override
+	public ImageData createSwtImageData() {
+
+		byte[] data = new byte[width * height * 4];
+		ByteBuffer.wrap(data).order(ByteOrder.BIG_ENDIAN).asIntBuffer().put(pixels, 0, width * height);
+		return new ImageData(width, height, 32, new PaletteData(0xFF0000, 0x00FF00, 0x0000FF), 4, data);
+	}
+
 	public org.eclipse.swt.graphics.Image createImageSwt() {
 
 		/*

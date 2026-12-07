@@ -187,6 +187,15 @@ public class ByteProcessor extends ImageProcessor {
 		return createImageSwt();
 	}
 
+	/** The image data of createSwtImage() without an SWT image. */
+	@Override
+	public ImageData createSwtImageData() {
+
+		if(cm == null)
+			cm = getDefaultColorModel();
+		return indexedSwtImageData(width, height, (java.awt.image.IndexColorModel)cm, pixels);
+	}
+
 	synchronized org.eclipse.swt.graphics.Image createImageSwt() {
 
 		// if (raster == null) {

@@ -179,6 +179,22 @@ public class ShortProcessor extends ImageProcessor {
 	 */
 	public org.eclipse.swt.graphics.Image createSwtImage() {
 
+		update8BitPixels();
+		return createImageSwt();
+	}
+
+	/** The image data of createSwtImage() without an SWT image. */
+	@Override
+	public ImageData createSwtImageData() {
+
+		update8BitPixels();
+		lutAnimation = false;
+		return indexedSwtImageData(width, height, (java.awt.image.IndexColorModel)cm, pixels8);
+	}
+
+	/* The 8-bit display pixels (display range, threshold) of createSwtImage() and createSwtImageData() */
+	private void update8BitPixels() {
+
 		if(!minMaxSet)
 			findMinAndMax();
 		boolean firstTime = pixels8 == null;
@@ -209,7 +225,6 @@ public class ShortProcessor extends ImageProcessor {
 				}
 			}
 		}
-		return createImageSwt();
 	}
 
 	// create 8-bit image by linearly scaling from 16-bits to 8-bits

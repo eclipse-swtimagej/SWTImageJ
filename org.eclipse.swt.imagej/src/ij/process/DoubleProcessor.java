@@ -184,6 +184,22 @@ public class DoubleProcessor extends ImageProcessor {
 	/** Create an 8-bit SWT image by scaling pixels in the range min-max to 0-255. */
 	public org.eclipse.swt.graphics.Image createSwtImage() {
 
+		update8BitPixels();
+		return createImageSwt();
+	}
+
+	/** The image data of createSwtImage() without an SWT image. */
+	@Override
+	public ImageData createSwtImageData() {
+
+		update8BitPixels();
+		lutAnimation = false;
+		return indexedSwtImageData(width, height, (IndexColorModel)cm, pixels8);
+	}
+
+	/* The 8-bit display pixels (display range, threshold) of createSwtImage() and createSwtImageData() */
+	private void update8BitPixels() {
+
 		if(!minMaxSet)
 			findMinAndMax();
 		boolean firstTime = pixels8 == null;
@@ -211,7 +227,6 @@ public class DoubleProcessor extends ImageProcessor {
 				}
 			}
 		}
-		return createImageSwt();
 	}
 
 	// creates 8-bit image by linearly scaling from double to 8-bits
