@@ -15,6 +15,7 @@ import ij.gui.GenericDialog;
 import ij.gui.HistogramWindow;
 import ij.gui.ImageWindow;
 import ij.gui.PlotWindow;
+import ij.gui.SwtEnqueuer;
 import ij.macro.Interpreter;
 import ij.plugin.frame.Commands;
 import ij.plugin.frame.Editor;
@@ -36,6 +37,7 @@ public class WindowManager {
 	private static Object frontFrame;
 	private static Shell frontShell;
 	private static Hashtable tempImageTable = new Hashtable();
+	private static final Object closeAllLock = new Object(); // only one closeAllWindows at a time
 
 	private WindowManager() {
 
@@ -266,20 +268,37 @@ public class WindowManager {
 		return windows;
 	}
 
-	/** Returns an array containing the titles of non-image Frames and Dialogs. */
-	public synchronized static String[] getNonImageTitles() {
+	/**
+	 * Returns an array containing the titles of non-image Frames and Dialogs.
+	 * Not synchronized on WindowManager.class: the titles of SWT windows are read on the
+	 * user interface thread (waiting for it), which may need that lock (deadlock).
+	 */
+	public static String[] getNonImageTitles() {
 
-		ArrayList list = new ArrayList();
-		for(int i = 0; i < nonImageList.size(); i++) {
-			Object win = nonImageList.get(i);
-			Display.getDefault().syncExec(() -> {
-				String title = win instanceof WindowSwt ? ((WindowSwt)win).getShell().getText() : ((WindowSwt)win).getShell().getText();
-				list.add(title);
-			});
+		Object[] windows;
+		synchronized(WindowManager.class) {
+			windows = nonImageList.toArray();
 		}
-		String[] titles = new String[list.size()];
-		list.toArray(titles);
-		return titles;
+		ArrayList<String> list = new ArrayList<String>();
+		SwtEnqueuer.runAndWait(() -> {
+			for(Object win : windows) {
+				String title = null;
+				if(win instanceof WindowSwt) {
+					Shell shell = ((WindowSwt)win).getShell();
+					if(shell != null && !shell.isDisposed())
+						title = shell.getText();
+				} else if(win instanceof Shell) {
+					if(!((Shell)win).isDisposed())
+						title = ((Shell)win).getText();
+				} else if(win instanceof Frame)
+					title = ((Frame)win).getTitle();
+				else if(win instanceof Dialog)
+					title = ((Dialog)win).getTitle();
+				if(title != null)
+					list.add(title);
+			}
+		});
+		return list.toArray(new String[list.size()]);
 	}
 
 	/**
@@ -369,11 +388,12 @@ public class WindowManager {
 			} else if(win instanceof Shell) {
 				Menus.insertShellMenuItem((Shell)win);
 			} else if(win instanceof GenericDialog) {
-				Display.getDefault().syncExec(() -> {
+				/* Not waiting for the user interface thread while holding the lock (deadlock) */
+				SwtEnqueuer.run(() -> {
 					Menus.insertShellMenuItem(((GenericDialog)win).getShell());
 				});
 			} else if(win instanceof WindowSwt) {
-				Display.getDefault().syncExec(() -> {
+				SwtEnqueuer.run(() -> {
 					Menus.insertShellMenuItem((WindowSwt)win);
 				});
 			}
@@ -572,8 +592,18 @@ public class WindowManager {
 	/**
 	 * Closes all windows. Stops and returns false if an image or Editor "save
 	 * changes" dialog is canceled.
+	 * Not synchronized on WindowManager.class: closing waits for the user interface
+	 * thread (dispose, "save changes?" dialogs), which may need that lock (deadlock,
+	 * see ImageJ 1.54u11).
 	 */
-	public synchronized static boolean closeAllWindows() {
+	public static boolean closeAllWindows() {
+
+		synchronized(closeAllLock) {
+			return closeAllWindows2();
+		}
+	}
+
+	private static boolean closeAllWindows2() {
 
 		Prefs.closingAll = true;
 		while(imageList.size() > 0) {
@@ -746,8 +776,8 @@ public class WindowManager {
 					toFront((Shell)win);
 				} else if(win instanceof WindowSwt) {
 					toFront((WindowSwt)win);
-				} else
-					((Dialog)win).toFront();
+				} else if(win instanceof Window)
+					toFront((Window)win);
 				((org.eclipse.swt.widgets.MenuItem)item).setSelection(false);
 				if(IJ.recording() && !IJ.isMacro())
 					Recorder.record("selectWindow", title);
@@ -831,16 +861,16 @@ public class WindowManager {
 			frame.toFront();
 		} else if(fram instanceof ImageWindow) {
 			/* ImageWindow.toFront() also handles embedded windows (see ImageJHost)! */
-			((ImageWindow)fram).toFront();
+			SwtEnqueuer.run(() -> ((ImageWindow)fram).toFront());
 		} else if(fram instanceof Shell) {
-			Display.getDefault().syncExec(() -> {
+			SwtEnqueuer.run(() -> {
 				Shell shell = (Shell)fram;
 				/* Never activate an invisible (embedded) shell! */
 				if(!shell.isDisposed() && shell.isVisible())
 					shell.setActive();
 			});
 		} else if(fram instanceof WindowSwt) {
-			Display.getDefault().syncExec(() -> {
+			SwtEnqueuer.run(() -> {
 				Shell shell = ((WindowSwt)fram).getShell();
 				if(shell != null && !shell.isDisposed() && shell.isVisible())
 					shell.setActive();

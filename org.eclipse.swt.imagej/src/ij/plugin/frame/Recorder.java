@@ -5,7 +5,6 @@ import java.awt.Polygon;
 import java.util.Locale;
 import java.util.StringTokenizer;
 import java.util.Vector;
-import java.util.concurrent.atomic.AtomicReference;
 
 import org.eclipse.swt.SWT;
 import org.eclipse.swt.events.SelectionEvent;
@@ -29,6 +28,7 @@ import ij.gui.Arrow;
 import ij.gui.GUI;
 import ij.gui.Line;
 import ij.gui.Roi;
+import ij.gui.SwtEnqueuer;
 import ij.gui.TextRoi;
 import ij.gui.Toolbar;
 import ij.measure.CurveFitter;
@@ -39,7 +39,11 @@ import ij.plugin.PlugIn;
 import ij.plugin.frame.swt.WindowSwt;
 import ij.util.Tools;
 
-/** This is ImageJ's macro recorder. */
+/**
+ * This is ImageJ's macro recorder. The record methods may be called from any thread; they
+ * append to the textArea via the SwtEnqueuer (on the user interface thread, without waiting)
+ * to avoid deadlocks (see ImageJ 1.54u11).
+ */
 public class Recorder extends PlugInFrame implements PlugIn, WindowSwt, SelectionListener, ImageListener {
 
 	/**
@@ -61,11 +65,13 @@ public class Recorder extends PlugInFrame implements PlugIn, WindowSwt, Selectio
 	private Composite composite;
 	private static org.eclipse.swt.widgets.Text textArea;
 	private static Recorder instance;
+	/* The mode is Java or BeanShell; set on the user interface thread (setFileName()) */
+	private static volatile boolean javaModeSelected;
 	private static String commandName;
 	private static String commandOptions;
 	private static String defaultName = "Macro.ijm";
 	private static boolean recordPath = true;
-	private static boolean scriptMode;
+	private static volatile boolean scriptMode;
 	private static boolean imageUpdated;
 	private static int imageID;
 	private static boolean fgColorSet, bgColorSet;
@@ -214,6 +220,21 @@ public class Recorder extends PlugInFrame implements PlugIn, WindowSwt, Selectio
 	 * Returns whether command recording is currently enabled, i.e. whether the
 	 * Macro Recorder is open and recording is not suspended for the current thread.
 	 */
+	/**
+	 * Appends to the textArea on the user interface thread: immediately there, otherwise
+	 * queued without waiting (a thread holding a lock never waits for the user interface).
+	 */
+	private static void append(String text) {
+
+		org.eclipse.swt.widgets.Text ta = textArea;
+		if (ta == null)
+			return;
+		SwtEnqueuer.run(() -> {
+			if (!ta.isDisposed())
+				ta.append(text);
+		});
+	}
+
 	private static boolean recordingEnabled() {
 
 		if (getInstance() == null || textArea == null)
@@ -223,13 +244,8 @@ public class Recorder extends PlugInFrame implements PlugIn, WindowSwt, Selectio
 
 	public static void record(String method) {
 
-		if (recordingEnabled()) {
-			Display.getDefault().syncExec(() -> {
-
-				textArea.append(method + ";\n");
-
-			});
-		}
+		if (recordingEnabled())
+			append(method + ";\n");
 	}
 
 	/**
@@ -317,13 +333,13 @@ public class Recorder extends PlugInFrame implements PlugIn, WindowSwt, Selectio
 		boolean sw = method.equals("selectWindow") || method.equals("selectImage");
 		if (!(scriptMode && sw || commandName != null && sw)) {
 			if (scriptMode && method.equals("roiManager"))
-				textArea.append("rm.runCommand(imp,\"" + arg + "\");\n");
+				append("rm.runCommand(imp,\"" + arg + "\");\n");
 			else if (scriptMode && method.equals("run"))
-				textArea.append("IJ." + method + "(\"" + arg + "\");\n");
+				append("IJ." + method + "(\"" + arg + "\");\n");
 			else {
 				if (method.equals("setTool"))
 					method = "//" + (scriptMode ? "IJ." : "") + method;
-				textArea.append(method + "(\"" + arg + "\");\n");
+				append(method + "(\"" + arg + "\");\n");
 			}
 		}
 	}
@@ -335,43 +351,43 @@ public class Recorder extends PlugInFrame implements PlugIn, WindowSwt, Selectio
 		if (arg1.equals("Open") || arg1.equals("Save") || method.equals("saveAs"))
 			arg2 = fixPath(arg2);
 		if (scriptMode && method.equals("roiManager"))
-			textArea.append("rm.runCommand(\"" + arg1 + "\", \"" + arg2 + "\");\n");
+			append("rm.runCommand(\"" + arg1 + "\", \"" + arg2 + "\");\n");
 		else {
 			if (scriptMode && method.equals("saveAs"))
 				method = "IJ." + method;
-			textArea.append(method + "(\"" + arg1 + "\", \"" + arg2 + "\");\n");
+			append(method + "(\"" + arg1 + "\", \"" + arg2 + "\");\n");
 		}
 	}
 
 	public static void record(String method, String arg1, String arg2, String arg3) {
 
 		if (recordingEnabled())
-			textArea.append(method + "(\"" + arg1 + "\", \"" + arg2 + "\",\"" + arg3 + "\");\n");
+			append(method + "(\"" + arg1 + "\", \"" + arg2 + "\",\"" + arg3 + "\");\n");
 	}
 
 	public static void record(String method, int a1) {
 
 		if (recordingEnabled())
-			textArea.append(method + "(" + a1 + ");\n");
+			append(method + "(" + a1 + ");\n");
 	}
 
 	public static void record(String method, int a1, int a2) {
 
 		if (recordingEnabled())
-			textArea.append(method + "(" + a1 + ", " + a2 + ");\n");
+			append(method + "(" + a1 + ", " + a2 + ");\n");
 	}
 
 	public static void record(String method, int a1, int a2, String a3) {
 
 		if (recordingEnabled())
-			textArea.append(method + "(" + a1 + ", " + a2 + ", \"" + a3 + "\");\n");
+			append(method + "(" + a1 + ", " + a2 + ", \"" + a3 + "\");\n");
 	}
 
 	public static void record(String method, double a1, double a2) {
 
 		if (recordingEnabled()) {
 			int places = Math.abs(a1) < 0.0001 || Math.abs(a2) < 0.0001 ? 9 : 4;
-			textArea.append(method + "(" + IJ.d2s(a1, places) + ", " + IJ.d2s(a2, places) + ");\n");
+			append(method + "(" + IJ.d2s(a1, places) + ", " + IJ.d2s(a2, places) + ");\n");
 		}
 	}
 
@@ -380,20 +396,20 @@ public class Recorder extends PlugInFrame implements PlugIn, WindowSwt, Selectio
 		if (recordingEnabled()) {
 			if (scriptMode && method.endsWith("groundColor"))
 				method = "IJ." + method;
-			textArea.append(method + "(" + a1 + ", " + a2 + ", " + a3 + ");\n");
+			append(method + "(" + a1 + ", " + a2 + ", " + a3 + ");\n");
 		}
 	}
 
 	public static void record(String method, String a1, int a2) {
 
 		if (recordingEnabled())
-			textArea.append(method + "(\"" + a1 + "\", " + a2 + ");\n");
+			append(method + "(\"" + a1 + "\", " + a2 + ");\n");
 	}
 
 	public static void record(String method, String args, int a1, int a2) {
 
 		if (recordingEnabled())
-			textArea.append(method + "(\"" + args + "\", " + a1 + ", " + a2 + ");\n");
+			append(method + "(\"" + args + "\", " + a1 + ", " + a2 + ");\n");
 	}
 
 	public static void record(String method, int a1, int a2, int a3, int a4) {
@@ -426,30 +442,30 @@ public class Recorder extends PlugInFrame implements PlugIn, WindowSwt, Selectio
 						options += " large";
 					options = options.toLowerCase();
 					int strokeWidth = (int) arrow.getStrokeWidth();
-					textArea.append(
+					append(
 							method + "(" + a1 + ", " + a2 + ", " + a3 + ", " + a4 + ", \"" + options + "\");\n");
 					if (strokeWidth != 1)
-						textArea.append("Roi.setStrokeWidth(" + strokeWidth + ");\n");
+						append("Roi.setStrokeWidth(" + strokeWidth + ");\n");
 					Color color = arrow.getStrokeColor();
 					if (color != null)
-						textArea.append("Roi.setStrokeColor(\"" + Colors.colorToString(color) + "\");\n");
+						append("Roi.setStrokeColor(\"" + Colors.colorToString(color) + "\");\n");
 					return;
 				}
 			}
-			textArea.append(method + "(" + a1 + ", " + a2 + ", " + a3 + ", " + a4 + ");\n");
+			append(method + "(" + a1 + ", " + a2 + ", " + a3 + ", " + a4 + ");\n");
 		}
 	}
 
 	public static void record(String method, int a1, int a2, int a3, int a4, int a5) {
 
 		if (recordingEnabled())
-			textArea.append(method + "(" + a1 + ", " + a2 + ", " + a3 + ", " + a4 + ", " + a5 + ");\n");
+			append(method + "(" + a1 + ", " + a2 + ", " + a3 + ", " + a4 + ", " + a5 + ");\n");
 	}
 
 	public static void record(String method, int a1, int a2, int a3, int a4, double a5) {
 
 		if (recordingEnabled())
-			textArea.append(method + "(" + a1 + ", " + a2 + ", " + a3 + ", " + a4 + ", " + IJ.d2s(a5, 2) + ");\n");
+			append(method + "(" + a1 + ", " + a2 + ", " + a3 + ", " + a4 + ", " + IJ.d2s(a5, 2) + ");\n");
 	}
 
 	public static void record(String method, String path, String args, int a1, int a2, int a3, int a4, int a5) {
@@ -457,7 +473,7 @@ public class Recorder extends PlugInFrame implements PlugIn, WindowSwt, Selectio
 		if (recordingEnabled()) {
 			path = fixPath(path);
 			method = "//" + method;
-			textArea.append(method + "(\"" + path + "\", " + "\"" + args + "\", " + a1 + ", " + a2 + ", " + a3 + ", "
+			append(method + "(\"" + path + "\", " + "\"" + args + "\", " + a1 + ", " + a2 + ", " + a3 + ", "
 					+ a4 + ", " + a5 + ");\n");
 		}
 	}
@@ -465,7 +481,7 @@ public class Recorder extends PlugInFrame implements PlugIn, WindowSwt, Selectio
 	public static void recordString(String str) {
 
 		if (recordingEnabled())
-			textArea.append(str);
+			append(str);
 	}
 
 	/**
@@ -479,11 +495,7 @@ public class Recorder extends PlugInFrame implements PlugIn, WindowSwt, Selectio
 
 	public static void recordCall(String call) {
 
-		Display.getDefault().syncExec(() -> {
-
-			recordCall(call, false);
-
-		});
+		recordCall(call, false);
 	}
 
 	/** Records in scriptMode (not ImageJ macro language) */
@@ -502,7 +514,7 @@ public class Recorder extends PlugInFrame implements PlugIn, WindowSwt, Selectio
 		}
 		if (javaMode() && call.startsWith("rt = "))
 			call = "ResultTable " + call;
-		textArea.append(call + "\n");
+		append(call + "\n");
 		if (!recordCommand)
 			commandName = null;
 	}
@@ -537,7 +549,7 @@ public class Recorder extends PlugInFrame implements PlugIn, WindowSwt, Selectio
 			xarr += p.xpoints[2] + ")";
 			yarr += p.ypoints[2] + ")";
 			String typeStr = type == Roi.ANGLE ? "angle" : "point";
-			textArea.append("makeSelection(\"" + typeStr + "\"," + xarr + "," + yarr + ");\n");
+			append("makeSelection(\"" + typeStr + "\"," + xarr + "," + yarr + ");\n");
 		} else {
 			String method = type >= Roi.LINE && type <= Roi.FREELINE ? "makeLine" : "makePolygon";
 			StringBuffer args = new StringBuffer();
@@ -547,7 +559,7 @@ public class Recorder extends PlugInFrame implements PlugIn, WindowSwt, Selectio
 				if (i != p.npoints - 1)
 					args.append(",");
 			}
-			textArea.append(method + "(" + args.toString() + ");\n");
+			append(method + "(" + args.toString() + ");\n");
 		}
 	}
 
@@ -570,11 +582,11 @@ public class Recorder extends PlugInFrame implements PlugIn, WindowSwt, Selectio
 		}
 		String ypoints = y.toString();
 		if (javaMode()) {
-			textArea.append("int[] xpoints = {" + xpoints + "};\n");
-			textArea.append("int[] ypoints = {" + ypoints + "};\n");
+			append("int[] xpoints = {" + xpoints + "};\n");
+			append("int[] ypoints = {" + ypoints + "};\n");
 		} else {
-			textArea.append("xpoints = [" + xpoints + "];\n");
-			textArea.append("ypoints = [" + ypoints + "];\n");
+			append("xpoints = [" + xpoints + "];\n");
+			append("ypoints = [" + ypoints + "];\n");
 		}
 		String typeStr = "POLYGON";
 		switch (type) {
@@ -588,14 +600,14 @@ public class Recorder extends PlugInFrame implements PlugIn, WindowSwt, Selectio
 		typeStr = "Roi." + typeStr;
 		if (javaMode()) {
 			if (type == Roi.POINT)
-				textArea.append("imp.setRoi(new PointRoi(xpoints,ypoints," + p.npoints + "));\n");
+				append("imp.setRoi(new PointRoi(xpoints,ypoints," + p.npoints + "));\n");
 			else
-				textArea.append("imp.setRoi(new PolygonRoi(xpoints,ypoints," + p.npoints + "," + typeStr + "));\n");
+				append("imp.setRoi(new PolygonRoi(xpoints,ypoints," + p.npoints + "," + typeStr + "));\n");
 		} else {
 			if (type == Roi.POINT)
-				textArea.append("imp.setRoi(new PointRoi(xpoints,ypoints));\n");
+				append("imp.setRoi(new PointRoi(xpoints,ypoints));\n");
 			else
-				textArea.append("imp.setRoi(new PolygonRoi(xpoints,ypoints," + typeStr + "));\n");
+				append("imp.setRoi(new PolygonRoi(xpoints,ypoints," + typeStr + "));\n");
 		}
 	}
 
@@ -603,13 +615,7 @@ public class Recorder extends PlugInFrame implements PlugIn, WindowSwt, Selectio
 
 		if (instance == null)
 			return false;
-		AtomicReference<String> m = new AtomicReference<String>();
-		Display.getDefault().syncExec(() -> {
-
-			m.set(instance.mode.getItem(instance.mode.getSelectionIndex()));
-
-		});
-		return m.get().equals(modes[BEANSHELL]) || m.get().equals(modes[JAVA]);
+		return javaModeSelected;
 	}
 
 	public static void recordOption(String key, String value) {
@@ -641,10 +647,10 @@ public class Recorder extends PlugInFrame implements PlugIn, WindowSwt, Selectio
 				openingLut = true;
 			}
 		}
-		textArea.append(s + "(\"" + path + "\");\n");
+		append(s + "(\"" + path + "\");\n");
 		ImagePlus imp = WindowManager.getCurrentImage();
 		if (openingLut && imp != null && !imp.getTitle().endsWith(".lut"))
-			textArea.append("imp.setLut(lut);\n");
+			append("imp.setLut(lut);\n");
 	}
 
 	public static void recordPath(String key, String path) {
@@ -741,7 +747,7 @@ public class Recorder extends PlugInFrame implements PlugIn, WindowSwt, Selectio
 				else if (name.equals("TIFF Virtual Stack...") && scriptMode) {
 					String s = "imp = IJ.openVirtual";
 					String path = strip(commandOptions);
-					textArea.append(s + "(\"" + path + "\");\n");
+					append(s + "(\"" + path + "\");\n");
 				} else if (isSaveAs()) {
 					if (name.endsWith("..."))
 						name = name.substring(0, name.length() - 3);
@@ -749,20 +755,20 @@ public class Recorder extends PlugInFrame implements PlugIn, WindowSwt, Selectio
 						name = "Tiff";
 					String path = strip(commandOptions);
 					String s = scriptMode ? "IJ.saveAs(imp, " : "saveAs(";
-					textArea.append(s + "\"" + name + "\", \"" + path + "\");\n");
+					append(s + "\"" + name + "\", \"" + path + "\");\n");
 				} else if (name.equals("Image..."))
 					appendNewImage(false);
 				else if (name.equals("Hyperstack...") || name.equals("New Hyperstack..."))
 					appendNewImage(true);
 				else if (name.equals("Set Slice..."))
-					textArea.append((scriptMode ? "imp." : "") + "setSlice(" + strip(commandOptions) + ");\n");
+					append((scriptMode ? "imp." : "") + "setSlice(" + strip(commandOptions) + ");\n");
 				else if (name.equals("Rename..."))
-					textArea.append(
+					append(
 							(scriptMode ? "imp.setTitle" : "rename") + "(\"" + strip(commandOptions) + "\");\n");
 				else if (name.equals("Wand Tool..."))
-					textArea.append("//run(\"" + name + "\", \"" + commandOptions + "\");\n");
+					append("//run(\"" + name + "\", \"" + commandOptions + "\");\n");
 				else if (name.equals("Results... ") && commandOptions.indexOf(".txt") == -1)
-					textArea.append((scriptMode ? "IJ." : "") + "open(\"" + strip(commandOptions) + "\");\n");
+					append((scriptMode ? "IJ." : "") + "open(\"" + strip(commandOptions) + "\");\n");
 				else if (name.equals("Results...")) // Save As>Results
 					;
 				else if (name.equals("Run...")) // Plugins>Macros>Run
@@ -797,29 +803,29 @@ public class Recorder extends PlugInFrame implements PlugIn, WindowSwt, Selectio
 							addImp = false;
 						prefix = addImp ? "IJ.run(imp, " : "IJ.run(";
 					}
-					textArea.append(prefix + "\"" + name + "\", \"" + commandOptions + "\");\n");
+					append(prefix + "\"" + name + "\", \"" + commandOptions + "\");\n");
 					if (nonAscii(commandOptions)) {
 						if (commandOptions != null && !commandOptions.contains("=" + IJ.micronSymbol + "m"))
-							textArea.append(
+							append(
 									"  <<warning: the options string contains one or more non-ascii characters>>\n");
 					}
 				}
 			} else {
 				Roi roi = imp != null ? imp.getRoi() : null;
 				if (name.equals("Text Window") && !scriptMode)
-					textArea.append("showText(\"Untitled.txt\", \"\");\n");
+					append("showText(\"Untitled.txt\", \"\");\n");
 				else if (name.equals("Threshold...") || name.equals("Fonts...") || name.equals("Brightness/Contrast...")
 						|| name.equals("Channels Tool..."))
-					textArea.append((scriptMode ? "//IJ." : "//") + "run(\"" + name + "\");\n");
+					append((scriptMode ? "//IJ." : "//") + "run(\"" + name + "\");\n");
 				else if (name.equals("Start Animation [\\]"))
-					textArea.append("doCommand(\"Start Animation [\\\\]\");\n");
+					append("doCommand(\"Start Animation [\\\\]\");\n");
 				else if (name.equals("Blobs"))
-					textArea.append("run(\"Blobs (25K)\");\n");
+					append("run(\"Blobs (25K)\");\n");
 				else if (name.equals("Split Channels") && scriptMode) {
 					String text = "channels = ChannelSplitter.split(imp);\n";
 					if (javaMode())
 						text = "ImagePlus[] " + text;
-					textArea.append(text);
+					append(text);
 				} else if (name.equals("Add to Manager"))
 					;
 				else if (name.equals("Find Commands..."))
@@ -828,18 +834,18 @@ public class Recorder extends PlugInFrame implements PlugIn, WindowSwt, Selectio
 					;
 				else if (roi != null && (roi instanceof TextRoi)
 						&& (name.equals("Draw") || name.equals("Add Selection...")))
-					textArea.append(((TextRoi) roi).getMacroCode(name, imp));
+					append(((TextRoi) roi).getMacroCode(name, imp));
 				else {
 					if (IJ.altKeyDown() && (name.equals("Open Next") || name.equals("Plot Profile")))
-						textArea.append("setKeyDown(\"alt\"); ");
+						append("setKeyDown(\"alt\"); ");
 					if (scriptMode) {
 						boolean addImp = imageUpdated
 								|| (imp != null && (name.equals("Select None") || name.equals("Draw")
 										|| name.equals("Fit Spline") || name.equals("Add Selection...")));
 						String prefix = addImp ? "IJ.run(imp, " : "IJ.run(";
-						textArea.append(prefix + "\"" + name + "\", \"\");\n");
+						append(prefix + "\"" + name + "\", \"\");\n");
 					} else
-						textArea.append("run(\"" + name + "\");\n");
+						append("run(\"" + name + "\");\n");
 				}
 			}
 		}
@@ -904,7 +910,7 @@ public class Recorder extends PlugInFrame implements PlugIn, WindowSwt, Selectio
 			d2 = ", " + (int) Tools.parseDouble(Macro.getValue(options, "slices", "1"));
 			d3 = ", " + (int) Tools.parseDouble(Macro.getValue(options, "frames", "1"));
 		}
-		textArea.append((scriptMode ? "imp = IJ.createImage" : "newImage") + "(\"" + title + "\", " + "\"" + type
+		append((scriptMode ? "imp = IJ.createImage" : "newImage") + "(\"" + title + "\", " + "\"" + type
 				+ "\", " + width + ", " + height + d1 + d2 + d3 + ");\n");
 	}
 
@@ -948,6 +954,7 @@ public class Recorder extends PlugInFrame implements PlugIn, WindowSwt, Selectio
 		commandOptions = null;
 	}
 
+	/** Called by actionPerformed, i.e. on the user interface thread: may access the textArea directly */
 	void createMacro() {
 
 		if (!recordingEnabled())
@@ -1084,6 +1091,7 @@ public class Recorder extends PlugInFrame implements PlugIn, WindowSwt, Selectio
 
 		String name = mode.getItem(mode.getSelectionIndex());
 		scriptMode = !name.equals(modes[MACRO]);
+		javaModeSelected = name.equals(modes[BEANSHELL]) || name.equals(modes[JAVA]);
 		if (name.equals(modes[MACRO]))
 			fileName.setText("Macro.ijm");
 		else if (name.equals(modes[JAVASCRIPT]))
@@ -1112,6 +1120,7 @@ public class Recorder extends PlugInFrame implements PlugIn, WindowSwt, Selectio
 
 	}
 
+	/** Called by actionPerformed and keyPressed, i.e. on the user interface thread: may access the textArea directly */
 	void runCode() {
 
 		if (instance == null || !recordingEnabled())
@@ -1188,9 +1197,23 @@ public class Recorder extends PlugInFrame implements PlugIn, WindowSwt, Selectio
 		instance = null;
 	}
 
+	/**
+	 * Returns the recorded text. May be called from any thread (e.g. by a macro); the text is
+	 * read on the user interface thread, after all text appended before. From another thread
+	 * it waits for the user interface thread: do not call it while holding a lock the user
+	 * interface may need.
+	 */
 	public String getText() {
 
-		return recordingEnabled() ? textArea.getText() : "";
+		if (!recordingEnabled())
+			return "";
+		org.eclipse.swt.widgets.Text ta = textArea;
+		String[] text = { "" };
+		SwtEnqueuer.runAndWait(() -> {
+			if (ta != null && !ta.isDisposed())
+				text[0] = ta.getText();
+		});
+		return text[0];
 	}
 
 	public static Recorder getInstance() {
