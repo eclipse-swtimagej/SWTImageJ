@@ -162,6 +162,20 @@ public class ScriptExplorer extends PlugInFrame implements WindowSwt {
 	/** Opens the explorer rooted at the given directories (either may be null to omit it). */
 	public ScriptExplorer(String pluginsDirectory, String macrosDirectory) {
 
+		this(pluginsDirectory, macrosDirectory, false);
+	}
+
+	/** The last explorer opened (null if it has been closed), see getInstance(). */
+	private static ScriptExplorer instance;
+
+	/**
+	 * Opens the explorer rooted at the given directories (either may be null to omit it).
+	 * embedded: the window is not shown; a host application moves getComposite() into its own
+	 * view (like the embedded RoiManager and Editor) and closes the explorer with
+	 * getShell().close() when the view is closed.
+	 */
+	public ScriptExplorer(String pluginsDirectory, String macrosDirectory, boolean embedded) {
+
 		/* SHELL_TRIM (unlike PlugInFrame's own DIALOG_TRIM|RESIZE default) adds MIN/MAX, which is what gives this window a native maximize/zoom button - and, on macOS, the "Enter Full Screen" affordance that comes with it. */
 		super("Script Explorer", SWT.SHELL_TRIM);
 		/* Restores which folders were left expanded last time (empty on the very first startup, so everything starts collapsed). */
@@ -233,6 +247,16 @@ public class ScriptExplorer extends PlugInFrame implements WindowSwt {
 			hookTreeListeners();
 			hookDragAndDrop();
 			hookContextMenu();
+			instance = this;
+			/*
+			 * Embedded: the host disposes the composite with its view, before close() is called.
+			 * The tree is still alive in the composite's dispose event: the expanded folders are
+			 * saved here then.
+			 */
+			composite.addDisposeListener(_ -> saveExpandedPaths());
+			if(embedded) {
+				return;
+			}
 			/*
 			 * Unlike RoiManager/Editor when used in OpenChrom's "embedded" mode, nothing external
 			 * reparents this composite into an already-visible container when opened from the
@@ -242,6 +266,48 @@ public class ScriptExplorer extends PlugInFrame implements WindowSwt {
 			getShell().setSize(900, 600);
 			getShell().open();
 		});
+	}
+
+	/** @return the last explorer opened, or null if it has been closed (or its composite disposed). */
+	public static ScriptExplorer getInstance() {
+
+		ScriptExplorer explorer = instance;
+		if(explorer == null || explorer.composite == null || explorer.composite.isDisposed()) {
+			return null;
+		}
+		return explorer;
+	}
+
+	/**
+	 * Opens the file in a tab (or selects its tab if it is already open), like a double click in
+	 * the tree.
+	 */
+	public void openFile(String path) {
+
+		Display.getDefault().syncExec(() -> {
+			File file = new File(path);
+			if(file.isFile() && tabFolder != null && !tabFolder.isDisposed()) {
+				openFile(file);
+			}
+		});
+	}
+
+	/** Saves which folders are expanded (see EXPANDED_PATHS_KEY), if the tree still exists. */
+	private void saveExpandedPaths() {
+
+		if(tree != null && !tree.isDisposed()) {
+			captureExpandedPaths();
+			Prefs.set(EXPANDED_PATHS_KEY, String.join("\n", expandedPaths));
+			/*
+			 * Prefs.set() only updates the in-memory preferences map - it's only ever written
+			 * to IJ_Prefs.txt by Prefs.savePreferences(), which ij.ImageJ.run() calls once at
+			 * its own quit()/dispose(). That never happens when this Editor/ImageJ instance is
+			 * embedded in (and closed along with) a host application instead of being quit the
+			 * normal standalone way, silently losing this setting between sessions. Saving
+			 * right here instead of relying on that app-wide shutdown hook.
+			 */
+			Prefs.savePreferences();
+		}
 	}
 
 	/** @return the composite hosting this explorer, for embedding elsewhere (matching RoiManager/Editor's own getComposite()). */
@@ -261,19 +327,10 @@ public class ScriptExplorer extends PlugInFrame implements WindowSwt {
 	@Override
 	public void close() {
 
-		if(tree != null && !tree.isDisposed()) {
-			captureExpandedPaths();
-			Prefs.set(EXPANDED_PATHS_KEY, String.join("\n", expandedPaths));
-			/*
-			 * Prefs.set() only updates the in-memory preferences map - it's only ever written
-			 * to IJ_Prefs.txt by Prefs.savePreferences(), which ij.ImageJ.run() calls once at
-			 * its own quit()/dispose(). That never happens when this Editor/ImageJ instance is
-			 * embedded in (and closed along with) a host application instead of being quit the
-			 * normal standalone way, silently losing this setting between sessions. Saving
-			 * right here instead of relying on that app-wide shutdown hook.
-			 */
-			Prefs.savePreferences();
+		if(instance == this) {
+			instance = null;
 		}
+		saveExpandedPaths();
 		if(tabFolder != null && !tabFolder.isDisposed()) {
 			for(CTabItem item : tabFolder.getItems()) {
 				if(item.getData() instanceof Editor editor) {
@@ -281,12 +338,12 @@ public class ScriptExplorer extends PlugInFrame implements WindowSwt {
 				}
 			}
 		}
-		if(sidebarIcon != null && !sidebarIcon.isDisposed()) {
-			sidebarIcon.dispose();
-		}
-		if(gearIcon != null && !gearIcon.isDisposed()) {
-			gearIcon.dispose();
-		}
+		/*
+		 * Not sidebarIcon/gearIcon: each button disposes its own image when it is disposed (see
+		 * glyphImage). Embedded (e.g., in OpenChrom), close() is called while the buttons still
+		 * exist (the host closes the hidden shell before the composite is disposed): disposing
+		 * their images here made the icons of the next explorer opened disappear (macOS).
+		 */
 		disposeIcons();
 		super.close();
 	}
@@ -592,8 +649,9 @@ public class ScriptExplorer extends PlugInFrame implements WindowSwt {
 		});
 		dialog.setDefaultButton(okButton);
 		dialog.pack();
-		Point parentLocation = getShell().getLocation();
-		Point parentSize = getShell().getSize();
+		/* Centered on the explorer itself: when embedded, its own Shell is hidden (somewhere else). */
+		Point parentLocation = composite.toDisplay(0, 0);
+		Point parentSize = composite.getSize();
 		Point dialogSize = dialog.getSize();
 		dialog.setLocation(parentLocation.x + (parentSize.x - dialogSize.x) / 2, parentLocation.y + (parentSize.y - dialogSize.y) / 2);
 		dialog.open();
@@ -743,7 +801,8 @@ public class ScriptExplorer extends PlugInFrame implements WindowSwt {
 	/*
 	 * The image of a toolbar button drawn in the text color of the button (like the
 	 * text of the other buttons, e.g., light in a dark theme): drawn again when the
-	 * text color changes (e.g., a theme set later by CSS). The former image is disposed.
+	 * text color changes (e.g., a theme set later by CSS) or when the image is missing
+	 * or has been disposed (else the button stays empty). The former image is disposed.
 	 */
 	private static void glyphImage(Button button, java.util.function.Function<org.eclipse.swt.graphics.RGB, Image> factory, java.util.function.Consumer<Image> store) {
 
@@ -753,16 +812,16 @@ public class ScriptExplorer extends PlugInFrame implements WindowSwt {
 				return;
 			}
 			org.eclipse.swt.graphics.RGB rgb = button.getForeground().getRGB();
-			if(rgb.equals(drawn[0])) {
+			Image current = button.getImage();
+			if(rgb.equals(drawn[0]) && current != null && !current.isDisposed()) {
 				return;
 			}
 			drawn[0] = rgb;
-			Image old = button.getImage();
 			Image image = factory.apply(rgb);
 			button.setImage(image);
 			store.accept(image);
-			if(old != null && !old.isDisposed()) {
-				old.dispose();
+			if(current != null && !current.isDisposed()) {
+				current.dispose();
 			}
 		};
 		update.run();
