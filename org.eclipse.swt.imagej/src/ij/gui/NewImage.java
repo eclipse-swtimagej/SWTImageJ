@@ -2,6 +2,8 @@ package ij.gui;
 
 import java.util.Properties;
 import java.util.Random;
+import java.util.SplittableRandom;
+import java.util.stream.IntStream;
 
 import ij.IJ;
 import ij.ImagePlus;
@@ -22,8 +24,8 @@ public class NewImage {
 	public static final int GRAY8 = 0, GRAY16 = 1, GRAY32 = 2, RGB = 3,
 			GRAY64 = 4;
 	public static final int FILL_BLACK = 1, FILL_RAMP = 2, FILL_NOISE = 3,
-			FILL_RANDOM = 3, FILL_WHITE = 4, CHECK_AVAILABLE_MEMORY = 8,
-			SIGNED_INT = 16;
+			FILL_RANDOM = 3, FILL_WHITE = 4, FILL_NOISE_PARALLEL = 5,
+			CHECK_AVAILABLE_MEMORY = 8, SIGNED_INT = 16;
 	private static final int OLD_FILL_WHITE = 0;
 	static final String TYPE = "new.type";
 	static final String FILL = "new.fill";
@@ -37,7 +39,10 @@ public class NewImage {
 	private static int staticType = Prefs.getInt(TYPE, GRAY8);
 	private static int staticFillWith = Prefs.getInt(FILL, FILL_BLACK);
 	private static String[] types = {"8-bit", "16-bit", "32-bit", "64-bit", "RGB"};
-	private static String[] fill = {"White", "Black", "Ramp", "Noise"};
+	private static String[] fill = {"White", "Black", "Ramp", "Noise", "Noise (parallel)"};
+	/** Index of "Noise (parallel)" in the fill choice (the index 4 is used by FILL_WHITE). */
+	private static final int PARALLEL_CHOICE = 4;
+	private static SplittableRandom noiseSeeds;
 	private int gwidth, gheight, gslices, gtype, gfill;
 
 	public NewImage() {
@@ -59,6 +64,8 @@ public class NewImage {
 			bytesPerPixel = 8;
 		long size = (long)width * height * nSlices * bytesPerPixel;
 		int sizeThreshold = fill == FILL_NOISE ? 10 : 250;
+		if(fill == FILL_NOISE_PARALLEL)
+			sizeThreshold = 100;
 		boolean bigStack = size / (1024 * 1024) >= sizeThreshold;
 		String size2 = size / (1024 * 1024) + "MB (" + width + "x" + height + "x" + nSlices + ")";
 		if((options & CHECK_AVAILABLE_MEMORY) != 0) {
@@ -123,6 +130,8 @@ public class NewImage {
 						}
 						break;
 				}
+				if(fill == FILL_NOISE_PARALLEL)
+					fillNoiseParallel(pixels2, width, height, signedInt);
 				if(fill == FILL_WHITE || fill == FILL_RAMP)
 					System.arraycopy(ip.getPixels(), 0, pixels2, 0, width * height);
 				stack.addSlice(null, pixels2);
@@ -149,7 +158,7 @@ public class NewImage {
 		int fill = options & 7;
 		if(fill == OLD_FILL_WHITE)
 			fill = FILL_WHITE;
-		if(fill == 7 || fill == 6 || fill == 5)
+		if(fill == 7 || fill == 6)
 			fill = FILL_BLACK;
 		return fill;
 	}
@@ -182,6 +191,9 @@ public class NewImage {
 				break;
 			case FILL_NOISE:
 				fillNoiseByte(ip);
+				break;
+			case FILL_NOISE_PARALLEL:
+				fillNoiseParallel(pixels, width, height, false);
 				break;
 		}
 		ImagePlus imp = new ImagePlus(title, ip);
@@ -232,6 +244,9 @@ public class NewImage {
 			case FILL_NOISE:
 				fillNoiseRGB(ip, true);
 				break;
+			case FILL_NOISE_PARALLEL:
+				fillNoiseParallel(pixels, width, height, false);
+				break;
 		}
 		ImagePlus imp = new ImagePlus(title, ip);
 		if(slices > 1) {
@@ -265,6 +280,10 @@ public class NewImage {
 				break;
 			case FILL_NOISE:
 				fillNoiseInt(new IntProcessor(width, height, (int[])pixels));
+				break;
+			case FILL_NOISE_PARALLEL:
+				fillNoiseParallel(pixels, width, height, true);
+				ip.resetMinAndMax();
 				break;
 		}
 		ImagePlus imp = new ImagePlus(title, ip);
@@ -346,6 +365,9 @@ public class NewImage {
 			case FILL_NOISE:
 				fillNoiseShort(ip);
 				break;
+			case FILL_NOISE_PARALLEL:
+				fillNoiseParallel(pixels, width, height, false);
+				break;
 		}
 		if(fill == FILL_WHITE)
 			ip.invertLut();
@@ -400,6 +422,10 @@ public class NewImage {
 			case FILL_NOISE:
 				fillNoiseFloat(ip);
 				break;
+			case FILL_NOISE_PARALLEL:
+				fillNoiseParallel(pixels, width, height, false);
+				ip.resetMinAndMax();
+				break;
 		}
 		if(fill == FILL_WHITE)
 			ip.invertLut();
@@ -409,7 +435,7 @@ public class NewImage {
 			if(!ok)
 				imp = null;
 		}
-		if(fill != FILL_NOISE)
+		if(fill != FILL_NOISE && fill != FILL_NOISE_PARALLEL)
 			imp.getProcessor().setMinAndMax(0.0, 1.0); // default display range
 		return imp;
 	}
@@ -446,6 +472,10 @@ public class NewImage {
 			case FILL_NOISE:
 				fillNoiseDouble(ip);
 				break;
+			case FILL_NOISE_PARALLEL:
+				fillNoiseParallel(pixels, width, height, false);
+				ip.resetMinAndMax();
+				break;
 		}
 		if(fill == FILL_WHITE)
 			ip.invertLut();
@@ -455,7 +485,7 @@ public class NewImage {
 			if(!ok)
 				imp = null;
 		}
-		if(fill != FILL_NOISE)
+		if(fill != FILL_NOISE && fill != FILL_NOISE_PARALLEL)
 			imp.getProcessor().setMinAndMax(0.0, 1.0); // default display range
 		return imp;
 	}
@@ -463,6 +493,97 @@ public class NewImage {
 	private static void fillNoiseDouble(ImageProcessor ip) {
 
 		ip.noise(1);
+	}
+
+	/**
+	 * Fills the pixels with Gaussian noise like the "Noise" fill (8-bit and RGB channels: mean 127,
+	 * standard deviation 31; 16-bit: 32767 and 7940; 32/64-bit: 0 and 1; values outside the range of
+	 * the type are drawn again), but in parallel: every row has its own random generator. The values
+	 * differ from the "Noise" fill. A seed set with ImageProcessor.setRandomSeed() makes the result
+	 * reproducible.
+	 */
+	private static void fillNoiseParallel(Object pixels, int width, int height, boolean signedInt) {
+
+		long seed = nextNoiseSeed();
+		IntStream.range(0, height).parallel().forEach(y -> {
+			SplittableRandom rnd = new SplittableRandom(mix(seed + y * 0x9E3779B97F4A7C15L));
+			double[] spare = {Double.NaN};
+			int offset = y * width;
+			if(pixels instanceof byte[] p) {
+				for(int x = 0; x < width; x++)
+					p[offset + x] = (byte)noiseValue(rnd, spare, 127, 31, 0, 255);
+			} else if(pixels instanceof short[] p) {
+				for(int x = 0; x < width; x++)
+					p[offset + x] = (short)noiseValue(rnd, spare, 32767, 7940, 0, 65535);
+			} else if(pixels instanceof float[] p) {
+				for(int x = 0; x < width; x++)
+					p[offset + x] = (float)gaussian(rnd, spare);
+			} else if(pixels instanceof double[] p) {
+				for(int x = 0; x < width; x++)
+					p[offset + x] = gaussian(rnd, spare);
+			} else if(pixels instanceof int[] p) {
+				if(signedInt) {
+					double std = ((double)Integer.MAX_VALUE - (double)Integer.MIN_VALUE) * 0.12;
+					for(int x = 0; x < width; x++)
+						p[offset + x] = (int)(gaussian(rnd, spare) * std);
+				} else {
+					for(int x = 0; x < width; x++) {
+						int r = noiseValue(rnd, spare, 127, 31, 0, 255);
+						int g = noiseValue(rnd, spare, 127, 31, 0, 255);
+						int b = noiseValue(rnd, spare, 127, 31, 0, 255);
+						p[offset + x] = 0xff000000 | (r << 16) | (g << 8) | b;
+					}
+				}
+			}
+		});
+	}
+
+	/** A value mean + round(gaussian * std) in [min, max]; values outside are drawn again. */
+	private static int noiseValue(SplittableRandom rnd, double[] spare, int mean, double std, int min, int max) {
+
+		int v;
+		do {
+			v = mean + (int)Math.round(gaussian(rnd, spare) * std);
+		} while(v < min || v > max);
+		return v;
+	}
+
+	/** Gaussian random number (polar method, the second value of each pair is kept in spare[0]). */
+	private static double gaussian(SplittableRandom rnd, double[] spare) {
+
+		if(!Double.isNaN(spare[0])) {
+			double g = spare[0];
+			spare[0] = Double.NaN;
+			return g;
+		}
+		double u, v, s;
+		do {
+			u = 2 * rnd.nextDouble() - 1;
+			v = 2 * rnd.nextDouble() - 1;
+			s = u * u + v * v;
+		} while(s >= 1 || s == 0);
+		double f = Math.sqrt(-2 * Math.log(s) / s);
+		spare[0] = v * f;
+		return u * f;
+	}
+
+	/** Seed of the next parallel noise image (or slice); restarts with a seed set by setRandomSeed(). */
+	private static synchronized long nextNoiseSeed() {
+
+		double seed = ImageProcessor.takeRandomSeed();
+		if(!Double.isNaN(seed))
+			noiseSeeds = new SplittableRandom((long)seed);
+		else if(noiseSeeds == null)
+			noiseSeeds = new SplittableRandom();
+		return noiseSeeds.nextLong();
+	}
+
+	/** SplitMix64 finalizer: spreads the row seeds over the whole range. */
+	private static long mix(long z) {
+
+		z = (z ^ (z >>> 30)) * 0xBF58476D1CE4E5B9L;
+		z = (z ^ (z >>> 27)) * 0x94D049BB133111EBL;
+		return z ^ (z >>> 31);
 	}
 
 	private static int getSize(int width, int height) {
@@ -527,12 +648,13 @@ public class NewImage {
 
 		if(staticType < GRAY8 || staticType > GRAY64)
 			staticType = GRAY8;
-		if(staticFillWith < OLD_FILL_WHITE || staticFillWith > FILL_NOISE)
+		if((staticFillWith < OLD_FILL_WHITE || staticFillWith > FILL_NOISE) && staticFillWith != FILL_NOISE_PARALLEL)
 			staticFillWith = FILL_WHITE;
+		int fillChoice = staticFillWith == FILL_NOISE_PARALLEL ? PARALLEL_CHOICE : staticFillWith;
 		GenericDialog gd = new GenericDialog("New Image...");
 		gd.addStringField("Name:", name, 12);
 		gd.addChoice("Type:", types, types[staticType]);
-		gd.addChoice("Fill with:", fill, fill[staticFillWith]);
+		gd.addChoice("Fill with:", fill, fill[fillChoice]);
 		gd.addNumericField("Width:", staticWidth, 0, 5, "pixels");
 		gd.addNumericField("Height:", staticHeight, 0, 5, "pixels");
 		gd.addNumericField("Slices:", staticSlices, 0, 5, "");
@@ -552,6 +674,8 @@ public class NewImage {
 		else
 			gtype = GRAY32;
 		gfill = gd.getNextChoiceIndex();
+		if(gfill == PARALLEL_CHOICE)
+			gfill = FILL_NOISE_PARALLEL;
 		gwidth = (int)gd.getNextNumber();
 		gheight = (int)gd.getNextNumber();
 		gslices = (int)gd.getNextNumber();

@@ -2778,6 +2778,8 @@ public class IJ {
 			options = NewImage.FILL_BLACK;
 		else if(type.contains("ramp"))
 			options = NewImage.FILL_RAMP;
+		else if((type.contains("noise") || type.contains("random")) && type.contains("parallel"))
+			options = NewImage.FILL_NOISE_PARALLEL;
 		else if(type.contains("noise") || type.contains("random"))
 			options = NewImage.FILL_NOISE;
 		options += NewImage.CHECK_AVAILABLE_MEMORY;

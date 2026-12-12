@@ -3702,6 +3702,17 @@ public abstract class ImageProcessor implements Cloneable {
 	}
 
 	/**
+	 * Returns the seed set with setRandomSeed() and clears it, as the noise methods do (NaN if no seed
+	 * is set). Used by the parallel noise fill of NewImage.
+	 */
+	public static double takeRandomSeed() {
+
+		double s = seed;
+		seed = Double.NaN;
+		return s;
+	}
+
+	/**
 	 * Returns a binary mask, or null if a threshold is not set or this is an RGB
 	 * image.
 	 * 
