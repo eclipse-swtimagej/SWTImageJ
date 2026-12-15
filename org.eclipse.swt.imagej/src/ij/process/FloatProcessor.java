@@ -222,24 +222,22 @@ public class FloatProcessor extends ImageProcessor {
 			create8BitImage(thresholding&&lutUpdateMode==RED_LUT);
 		if (cm==null)
 			makeDefaultColorModel();
-		if (thresholding) {
-			int size = width*height;
-			double value;
-			if (lutUpdateMode==BLACK_AND_WHITE_LUT) {
-				for (int i=0; i<size; i++) {
-					value = pixels[i];
-					if (value>=minThreshold && value<=maxThreshold)
+		if(thresholding) {
+			double t1 = minThreshold;
+			double t2 = maxThreshold;
+			boolean blackAndWhite = lutUpdateMode == BLACK_AND_WHITE_LUT; // else threshold red
+			float[] pixels = this.pixels;
+			byte[] pixels8 = this.pixels8;
+			/* In parallel blocks for large images (see ImageProcessor.forRange) */
+			forRange(width * height, (from, to) -> {
+				for(int i = from; i < to; i++) {
+					double value = pixels[i];
+					if(value >= t1 && value <= t2)
 						pixels8[i] = (byte)255;
-					else
+					else if(blackAndWhite)
 						pixels8[i] = (byte)0;
 				}
-			} else { // threshold red
-				for (int i=0; i<size; i++) {
-					value = pixels[i];
-					if (value>=minThreshold && value<=maxThreshold)
-						pixels8[i] = (byte)255;
-				}
-			}
+			});
 		}
 	}
 		
@@ -248,19 +246,22 @@ public class FloatProcessor extends ImageProcessor {
 		int size = width*height;
 		if (pixels8==null)
 			pixels8 = new byte[size];
-		double value;
-		int ivalue;
 		double min2 = getMin();
 		double max2 = getMax();
 		double scale = 255.0/(max2-min2);
 		int maxValue = thresholding?254:255;
-		for (int i=0; i<size; i++) {
-			value = pixels[i]-min2;
-			if (value<0.0) value=0.0;
-			ivalue = (int)(value*scale+0.5);
-			if (ivalue>maxValue) ivalue = maxValue;
-			pixels8[i] = (byte)ivalue;
-		}
+		float[] pixels = this.pixels;
+		byte[] pixels8 = this.pixels8;
+		/* In parallel blocks for large images (see ImageProcessor.forRange) */
+		forRange(size, (from, to) -> {
+			for (int i=from; i<to; i++) {
+				double v = pixels[i]-min2;
+				if (v<0.0) v=0.0;
+				int iv = (int)(v*scale+0.5);
+				if (iv>maxValue) iv = maxValue;
+				pixels8[i] = (byte)iv;
+			}
+		});
 		return pixels8;
 	}
 	
@@ -292,7 +293,7 @@ public class FloatProcessor extends ImageProcessor {
 	                  palette);
 	          //data.transparentPixel = colorModel.getTransparentPixel();
 	         // WritableRaster raster = bufferedImage.getRaster();
-	          data.setPixels(0, 0, width * height, pixels8, 0);
+	          setIndexedPixels(data, pixels8); // rows copied directly (see ImageProcessor)
 	          /*imageSwt variable in abstract superclass!*/
 	          imageSwt= new org.eclipse.swt.graphics.Image(Display.getDefault(), data);
 	          cmSwt = cm;

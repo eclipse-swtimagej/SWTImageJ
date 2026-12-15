@@ -207,23 +207,19 @@ public class ShortProcessor extends ImageProcessor {
 		if(thresholding) {
 			int t1 = (int)minThreshold;
 			int t2 = (int)maxThreshold;
-			int size = width * height;
-			int value;
-			if(lutUpdateMode == BLACK_AND_WHITE_LUT) {
-				for(int i = 0; i < size; i++) {
-					value = (pixels[i] & 0xffff);
+			boolean blackAndWhite = lutUpdateMode == BLACK_AND_WHITE_LUT; // else threshold red
+			short[] pixels = this.pixels;
+			byte[] pixels8 = this.pixels8;
+			/* In parallel blocks for large images (see ImageProcessor.forRange) */
+			forRange(width * height, (from, to) -> {
+				for(int i = from; i < to; i++) {
+					int value = (pixels[i] & 0xffff);
 					if(value >= t1 && value <= t2)
 						pixels8[i] = (byte)255;
-					else
+					else if(blackAndWhite)
 						pixels8[i] = (byte)0;
 				}
-			} else { // threshold red
-				for(int i = 0; i < size; i++) {
-					value = (pixels[i] & 0xffff);
-					if(value >= t1 && value <= t2)
-						pixels8[i] = (byte)255;
-				}
-			}
+			});
 		}
 	}
 
@@ -233,7 +229,6 @@ public class ShortProcessor extends ImageProcessor {
 		int size = width * height;
 		if(pixels8 == null)
 			pixels8 = new byte[size];
-		int value;
 		int min2 = (int)getMin(), max2 = (int)getMax();
 		int maxValue = 255;
 		double scale = 256.0 / (max2 - min2);
@@ -243,15 +238,22 @@ public class ShortProcessor extends ImageProcessor {
 		}
 		if(max2 == min2)
 			scale = 1.0; // any non-NaN value would be ok, multiplied by 0
-		for(int i = 0; i < size; i++) {
-			value = (pixels[i] & 0xffff) - min2;
-			if(value < 0)
-				value = 0;
-			value = (int)(value * scale + 0.5);
-			if(value > maxValue)
-				value = maxValue;
-			pixels8[i] = (byte)value;
-		}
+		short[] pixels = this.pixels;
+		byte[] pixels8 = this.pixels8;
+		double s = scale;
+		int max = maxValue;
+		/* In parallel blocks for large images (see ImageProcessor.forRange) */
+		forRange(size, (from, to) -> {
+			for(int i = from; i < to; i++) {
+				int v = (pixels[i] & 0xffff) - min2;
+				if(v < 0)
+					v = 0;
+				v = (int)(v * s + 0.5);
+				if(v > max)
+					v = max;
+				pixels8[i] = (byte)v;
+			}
+		});
 		return pixels8;
 	}
 
@@ -305,7 +307,7 @@ public class ShortProcessor extends ImageProcessor {
 			 * (int x = 0; x < data.width; x++) { raster.getPixel(x, y, pixelArray);
 			 * data.setPixel(x, y, pixelArray[0]); } }
 			 */
-			data.setPixels(0, 0, width * height, pixels8, 0);
+			setIndexedPixels(data, pixels8); // rows copied directly (see ImageProcessor)
 			/* imageSwt variable in abstract superclass! */
 			imageSwt = new org.eclipse.swt.graphics.Image(Display.getDefault(), data);
 			cmSwt = cm;

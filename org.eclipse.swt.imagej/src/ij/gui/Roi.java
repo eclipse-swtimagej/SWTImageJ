@@ -1503,6 +1503,16 @@ public class Roi extends Object implements Cloneable, java.io.Serializable, Iter
 			sx1 = (int)(screenXD(bounds.x) * aspectRatioX);
 			sy1 = (int)(screenYD(bounds.y) * aspectRatioY);
 		}
+		if(ic != null && ic.isFitToParent()) {
+			/* Chart view: the edges exactly where the stretched image draws them (see ImageCanvas.fitScreenX()) */
+			boolean sub = subPixelResolution() && bounds != null;
+			double bx = sub ? bounds.x : x, by = sub ? bounds.y : y;
+			double bw = sub ? bounds.width : width, bh = sub ? bounds.height : height;
+			sx1 = sub ? fitScreenXD(bx) : ic.fitScreenX(bx);
+			sy1 = sub ? fitScreenYD(by) : ic.fitScreenY(by);
+			sw = (sub ? fitScreenXD(bx + bw) : ic.fitScreenX(bx + bw)) - sx1;
+			sh = (sub ? fitScreenYD(by + bh) : ic.fitScreenY(by + bh)) - sy1;
+		}
 		int sx2 = sx1 + sw / 2;
 		int sy2 = sy1 + sh / 2;
 		int sx3 = sx1 + sw;
@@ -2942,6 +2952,24 @@ public class Roi extends Object implements Cloneable, java.io.Serializable, Iter
 	 * Converts an image pixel x (offscreen)coordinate to a screen x coordinate,
 	 * taking the the line or area convention for coordinates into account
 	 */
+	/*
+	 * Chart view (fitToParent): as screenXD()/screenYD() (with the line subpixel convention), the
+	 * position exactly where the stretched image draws it (see ImageCanvas.fitScreenX())
+	 */
+	protected int fitScreenXD(double ox) {
+
+		if(useLineSubpixelConvention())
+			ox += 0.5;
+		return ic.fitScreenX(ox);
+	}
+
+	protected int fitScreenYD(double oy) {
+
+		if(useLineSubpixelConvention())
+			oy += 0.5;
+		return ic.fitScreenY(oy);
+	}
+
 	protected int screenXD(double ox) {
 
 		if(ic == null)
@@ -3095,8 +3123,8 @@ public class Roi extends Object implements Cloneable, java.io.Serializable, Iter
 	public void mouseDragged(MouseEvent e) {
 
 		ic.calculateAspectRatio();
-		int x = (int)(e.getX() * ic.aspectRatioX);
-		int y = (int)(e.getY() * ic.aspectRatioY);
+		int x = ic.toViewX(e.getX()); // chart view: the unstretched view (was multiplied by the stretch)
+		int y = ic.toViewY(e.getY());
 		handleMouseDrag(x, y, e.getModifiers());
 	}
 
@@ -3107,8 +3135,8 @@ public class Roi extends Object implements Cloneable, java.io.Serializable, Iter
 	public void mouseReleased(MouseEvent e) {
 
 		ic.calculateAspectRatio();
-		int x = (int)(e.getX() * ic.aspectRatioX);
-		int y = (int)(e.getY() * ic.aspectRatioY);
+		int x = ic.toViewX(e.getX()); // chart view: the unstretched view (was multiplied by the stretch)
+		int y = ic.toViewY(e.getY());
 		handleMouseUp(x, y);
 	}
 

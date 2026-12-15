@@ -219,7 +219,7 @@ public class AppearanceOptions implements PlugIn, DialogListener {
 		return c2;
 	}
 
-	/* "100 MP (about 10000 x 10000, default)" */
+	/* "4 MP (about 2000 x 2000, default)" */
 	static String viewportLabel(double mp) {
 		long side = Math.round(Math.sqrt(mp * 1e6) / 100) * 100;
 		String n = mp == Math.rint(mp) ? "" + (long)mp : IJ.d2s(mp, 1);

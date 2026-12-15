@@ -305,12 +305,12 @@ public class PointRoi extends PolygonRoi {
 						// irrespective of currently selected slice
 		if(Prefs.showAllPoints)
 			slice = 0; // "Show on all slices" in Point tool options
+		if(ic != null && ic.isFitToParent()) {
+			/* Chart view: the points exactly where the stretched image draws them (see ImageCanvas.fitScreenX()) */
+			ic.calculateAspectRatio();
+			fitPolygon();
+		}
 		for(int i = 0; i < nPoints; i++) {
-			if(ic.isFitToParent()) {
-				ic.calculateAspectRatio();
-				xp2[i] = (int)(xp2[i] * ic.aspectRatioX);
-				yp2[i] = (int)(yp2[i] * ic.aspectRatioY);
-			}
 			if(slice == 0 || (positions != null && (slice == positions[i] || positions[i] == 0)))
 				drawPoint(g, xp2[i], yp2[i], i + 1);
 		}

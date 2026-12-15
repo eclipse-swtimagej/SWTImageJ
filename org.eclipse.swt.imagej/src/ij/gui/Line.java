@@ -113,7 +113,7 @@ public class Line extends Roi {
 
 	public void mouseMoved(MouseEvent e) {
 
-		drawLine((int)(e.getX() / ic.aspectRatioX), (int)(e.getY() / ic.aspectRatioY));
+		drawLine(ic.toViewX(e.getX()), ic.toViewY(e.getY()));
 	}
 
 	protected void handleMouseUp(int screenX, int screenY) {
@@ -449,10 +449,19 @@ public class Line extends Roi {
 		x2 = (int)x2d;
 		y2 = (int)y2d;
 		ic.calculateAspectRatio();
-		int sx1 = (int)(screenXD(x1d) * ic.aspectRatioX);
-		int sy1 = (int)(screenYD(y1d) * ic.aspectRatioY);
-		int sx2 = (int)(screenXD(x2d) * ic.aspectRatioX);
-		int sy2 = (int)(screenYD(y2d * ic.aspectRatioY));
+		int sx1, sy1, sx2, sy2;
+		if(ic.isFitToParent()) {
+			/* Chart view: the end points exactly where the stretched image draws them (see ImageCanvas.fitScreenX()) */
+			sx1 = fitScreenXD(x1d);
+			sy1 = fitScreenYD(y1d);
+			sx2 = fitScreenXD(x2d);
+			sy2 = fitScreenYD(y2d);
+		} else {
+			sx1 = screenXD(x1d);
+			sy1 = screenYD(y1d);
+			sx2 = screenXD(x2d);
+			sy2 = screenYD(y2d);
+		}
 		int sx3 = sx1 + (sx2 - sx1) / 2;
 		int sy3 = sy1 + (sy2 - sy1) / 2;
 		Graphics2D g2d = (Graphics2D)g;

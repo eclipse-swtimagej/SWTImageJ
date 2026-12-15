@@ -1025,10 +1025,16 @@ public class ImageJ implements ImageObserver, ShellListener, org.eclipse.swt.eve
 	/** Called once when ImageJ quits. */
 	public void savePreferences(Properties prefs) {
 
-		org.eclipse.swt.graphics.Point location = shell.getLocation();
-		Point loc = new Point(location.x, location.y);
-		prefs.put(IJ_X, Integer.toString(loc.x));
-		prefs.put(IJ_Y, Integer.toString(loc.y));
+		/* On the UI thread: Prefs.savePreferences() is also called by commands, e.g. Image>Overlay>Labels */
+		org.eclipse.swt.graphics.Point[] location = new org.eclipse.swt.graphics.Point[1];
+		Display.getDefault().syncExec(() -> {
+			if(shell != null && !shell.isDisposed())
+				location[0] = shell.getLocation();
+		});
+		if(location[0] == null)
+			return;
+		prefs.put(IJ_X, Integer.toString(location[0].x));
+		prefs.put(IJ_Y, Integer.toString(location[0].y));
 	}
 
 	public static String getImageJPath(int mode) {

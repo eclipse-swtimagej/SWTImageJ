@@ -223,7 +223,7 @@ public class ByteProcessor extends ImageProcessor {
 			 * (int x = 0; x < data.width; x++) { raster.getPixel(x, y, pixelArray);
 			 * data.setPixel(x, y, pixelArray[0]); } }
 			 */
-			data.setPixels(0, 0, width * height, pixels, 0);
+			setIndexedPixels(data, pixels); // rows copied directly (see ImageProcessor)
 			/* imageSwt variable in abstract superclass! */
 			imageSwt = new org.eclipse.swt.graphics.Image(Display.getDefault(), data);
 			cmSwt = cm;

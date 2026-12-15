@@ -2151,13 +2151,20 @@ public class Menus {
 			prefs.put(key, value);
 			index++;
 		}
-		int n = openRecentMenu.getItemCount();
-		for(int i = 0; i < n; i++) {
+		/* The recent files, read on the UI thread: Prefs.savePreferences() is also called by commands */
+		java.util.List<String> recent = new java.util.ArrayList<>();
+		org.eclipse.swt.widgets.Display.getDefault().syncExec(() -> {
+			if(openRecentMenu == null || openRecentMenu.isDisposed())
+				return;
+			for(int i = 0; i < openRecentMenu.getItemCount(); i++)
+				recent.add(openRecentMenu.getItem(i).getText());
+		});
+		for(int i = 0; i < recent.size(); i++) {
 			String key = "" + i;
 			if(key.length() == 1)
 				key = "0" + key;
 			key = "recent" + key;
-			prefs.put(key, openRecentMenu.getItem(i).getText());
+			prefs.put(key, recent.get(i));
 		}
 		prefs.put(Prefs.MENU_SIZE, Integer.toString(fontSize));
 	}

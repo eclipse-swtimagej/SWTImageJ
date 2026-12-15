@@ -88,12 +88,13 @@ public class ImageCanvas extends Canvas implements MouseListener, MouseWheelList
 	 * 536,870,911 pixels, cairo on Linux above 32767 pixels on a side). Only the display:
 	 * the pixels of the image are only read.
 	 */
-	public static final long VIEWPORT_PIXELS = 100_000_000L;
+	public static final long VIEWPORT_PIXELS = 4_000_000L;
 	/*
 	 * The threshold in megapixels (Edit>Options>Appearance, saved in the preferences): images
-	 * with more pixels are drawn from the visible region. Default VIEWPORT_PIXELS (100 MP);
-	 * lower values give smaller images the faster update after a change (filter, LUT,
-	 * display range, threshold), while scrolling and zooming copy the visible region again.
+	 * with more pixels are drawn from the visible region. Default VIEWPORT_PIXELS (4 MP, about
+	 * 2000 x 2000): from there the update after a change (filter, LUT, display range, threshold)
+	 * is faster with the viewport, while scrolling and zooming copy the visible region again
+	 * (below one frame, see getViewportImage()). Higher values draw more images as before.
 	 */
 	public static final String VIEWPORT_KEY = "canvas.viewport.mp";
 	/*
@@ -106,6 +107,45 @@ public class ImageCanvas extends Canvas implements MouseListener, MouseWheelList
 	private static long viewportPixels = toViewportPixels(Prefs.get(VIEWPORT_KEY, VIEWPORT_PIXELS / 1e6));
 	private Image viewportImage;
 	private String viewportKey;
+	/*
+	 * Maximum sampling (see setViewportMaximum()): each screen pixel of a zoomed-out view shows
+	 * the largest value of the image pixels it covers, so narrow peaks are not lost.
+	 */
+	private boolean viewportMaximum;
+	/*
+	 * While the view moves, regions with more image pixels are sampled nearest neighbour (fast),
+	 * the maximum follows when it rests.
+	 */
+	private static final long MAXIMUM_MOVING_PIXELS = 16_000_000L;
+	/*
+	 * Scrolling: while the view moves over unchanged content, the viewport is sampled with a
+	 * margin of VIEWPORT_MARGIN of the visible region on each side; the following frames inside
+	 * the margin only draw a part of it (no new sampling, no new image). At rest and after each
+	 * change of the content the visible region is sampled exactly as before (a running
+	 * simulation never pays for the margin).
+	 */
+	private static final double VIEWPORT_MARGIN = 0.25;
+	/* The part of viewportImage drawn into the window (its pixels), null: the whole image */
+	private Rectangle viewportSource;
+	/* The region of the image a margin image covers */
+	private Rectangle marginRegion;
+	/* The content of the last viewport, and whether it changed since (setImageUpdated()) */
+	private String viewportContent;
+	private boolean viewportContentChanged = true;
+	/*
+	 * The view moves if the visible region or the window size changed twice within this time
+	 * (scrolling, zooming with the wheel, resizing): then the viewport is sampled once per point,
+	 * and REFINE_MILLIS after the last such frame at full resolution (see getViewportImage()).
+	 * A single change (one zoom step, a jump) is drawn at full resolution at once.
+	 */
+	private static final long MOVE_NANOS = 150_000_000L;
+	private static final int REFINE_MILLIS = 150;
+	private String viewportGeometry;
+	private long viewportGeometryChanged;
+	private final Runnable viewportRefine = () -> {
+		if(!isDisposed())
+			redraw();
+	};
 	protected Rectangle srcRect;
 	protected int imageWidth, imageHeight;
 	protected int xMouse; // current cursor offscreen x location
@@ -131,6 +171,15 @@ public class ImageCanvas extends Canvas implements MouseListener, MouseWheelList
 	private boolean isClicked;
 	public float aspectRatioX = 1.0f;
 	public float aspectRatioY = 1.0f;
+	/*
+	 * Chart view: while a part of a calibration or scale bar is drawn, the stretch it is drawn
+	 * with (see drawOverlayRoi()), 0: the stretch of the canvas
+	 */
+	private float barAspectX, barAspectY;
+	/* Chart view: the corner of the image each bar (by name) is anchored at, for one drawOverlay() */
+	private java.util.Map<String, double[]> barAnchors;
+	/* The names of the parts of a calibration bar (CalibrationBar) and a scale bar (ScaleBar) */
+	private static final String CALIBRATION_BAR = "|CB|", SCALE_BAR = "|SB|";
 	public boolean fitToParent = false;
 	/**
 	 * If the mouse moves less than this in screen pixels, successive zoom
@@ -291,6 +340,31 @@ public class ImageCanvas extends Canvas implements MouseListener, MouseWheelList
 	public void setFitToParent(boolean fitToParent) {
 
 		this.fitToParent = fitToParent;
+	}
+
+	/**
+	 * Maximum sampling for zoomed-out views: each screen pixel shows the largest value of the
+	 * image pixels it covers (along each axis that is zoomed out) instead of the pixel under its
+	 * centre, so narrow peaks (e.g. one scan of a chromatogram in a stretched plot view, see
+	 * setFitToParent()) do not disappear. The largest pixel value: with an inverting LUT the
+	 * darkest; RGB images the largest value of each channel; composites each channel before the
+	 * channels are mixed. Display only, the image is not changed. Off by default (nearest
+	 * neighbour, as in ImageJ). When on, the canvas draws through the viewport (see
+	 * getViewportImage()) for images of all sizes.
+	 */
+	public void setViewportMaximum(boolean maximum) {
+
+		if(maximum == viewportMaximum)
+			return;
+		viewportMaximum = maximum;
+		disposeViewportImage();
+		redraw();
+	}
+
+	/** True if zoomed-out views show the maximum of the covered pixels (see setViewportMaximum()). */
+	public boolean isViewportMaximum() {
+
+		return viewportMaximum;
 	}
 
 	/*
@@ -601,14 +675,22 @@ public class ImageCanvas extends Canvas implements MouseListener, MouseWheelList
 			if(imageUpdated) {
 				imageUpdated = false;
 				disposeViewportImage();
+				viewportContentChanged = true;
 				if(img != null) {
 					img.dispose();
 				}
 				imp.updateImage();
 			}
-			Rectangle max = parent.getClientArea();
+			/*
+			 * Chart view: the image is stretched to the canvas, the same size as the overlays, ROIs
+			 * and mouse coordinates are scaled with (aspect ratio, updated here before they are
+			 * drawn: after a resize they stay on their place)
+			 */
+			Rectangle max = fitToParent ? getClientArea() : parent.getClientArea();
 			int width = max.width;
 			int height = max.height;
+			if(fitToParent)
+				setAspectRatio(width, height);
 			/* The size of the image on the screen (fit to parent: the canvas, anisotropic) */
 			int dw = fitToParent ? width : (int)(srcRect.width * magnification + 0.5);
 			int dh = fitToParent ? height : (int)(srcRect.height * magnification + 0.5);
@@ -648,7 +730,10 @@ public class ImageCanvas extends Canvas implements MouseListener, MouseWheelList
 				if(viewport) {
 					/* The viewport image is the visible region: drawn whole to its size on the screen */
 					Rectangle b = img.getBounds();
-					if(b.width == dw && b.height == dh)
+					if(viewportSource != null)
+						/* While scrolling: the visible part of an image with a margin (see getMarginImage()) */
+						gc.drawImage(img, viewportSource.x, viewportSource.y, viewportSource.width, viewportSource.height, 0, 0, dw, dh);
+					else if(b.width == dw && b.height == dh)
 						/* Windows, Linux with a monitor zoom: sampled for each device pixel, drawn 1:1 */
 						gc.drawImage(img, 0, 0);
 					else
@@ -799,9 +884,16 @@ public class ImageCanvas extends Canvas implements MouseListener, MouseWheelList
 				imp.updateImage();
 			}
 			img = imp.getSwtImage();
-			Rectangle max = parent.getClientArea();
+			/*
+			 * Chart view: the image is stretched to the canvas, the same size as the overlays, ROIs
+			 * and mouse coordinates are scaled with (aspect ratio, updated here before they are
+			 * drawn: after a resize they stay on their place)
+			 */
+			Rectangle max = fitToParent ? getClientArea() : parent.getClientArea();
 			int width = max.width;
 			int height = max.height;
+			if(fitToParent)
+				setAspectRatio(width, height);
 			screenImage = new Image(Display.getDefault(), width, height);
 			GC newGC = new GC(screenImage);
 			// Transform transformOld = new Transform(newGC.getDevice());
@@ -940,7 +1032,7 @@ public class ImageCanvas extends Canvas implements MouseListener, MouseWheelList
 	 */
 	protected boolean useViewport() {
 
-		return isLargeImage(imageWidth, imageHeight) && getDisplayImageScale() == 1.0;
+		return (isLargeImage(imageWidth, imageHeight) || viewportMaximum) && getDisplayImageScale() == 1.0;
 	}
 
 	/**
@@ -957,17 +1049,40 @@ public class ImageCanvas extends Canvas implements MouseListener, MouseWheelList
 	public Image getViewportImage(int dw, int dh) {
 
 		ImageProcessor ip = imp.getProcessor();
+		boolean moving = isViewportMoving(dw, dh);
+		viewportSource = null;
 		int zoom = getViewportDeviceZoom();
 		if(zoom != 100)
-			return getDeviceViewportImage(ip, dw, dh, zoom);
+			return getDeviceViewportImage(ip, dw, dh, zoom, moving);
 		int scale = getViewportScale();
+		/*
+		 * While the view moves (scrolling, zooming, resizing): one sample per point instead of per
+		 * device pixel (a quarter of the pixels on a Retina screen), the full resolution follows
+		 * when it rests (see isViewportMoving())
+		 */
+		if(moving && scale > 1 && (srcRect.width > dw || srcRect.height > dh)) {
+			scale = 1;
+			refineViewportLater();
+		}
 		int vw = Math.max(1, Math.min(srcRect.width, dw * scale));
 		int vh = Math.max(1, Math.min(srcRect.height, dh * scale));
-		String key = srcRect + " " + vw + "x" + vh + " " + getViewportContentKey(ip);
+		boolean maximum = useViewportMaximum(moving);
+		String content = (maximum ? "max " : "") + getViewportContentKey(ip);
+		boolean contentUnchanged = !viewportContentChanged && content.equals(viewportContent);
+		viewportContent = content;
+		viewportContentChanged = false;
+		if(moving && contentUnchanged) {
+			Image margin = getMarginImage(ip, vw, vh, maximum, content);
+			if(margin != null) {
+				refineViewportLater();
+				return margin;
+			}
+		}
+		String key = srcRect + " " + vw + "x" + vh + " " + content;
 		if(viewportImage != null && !viewportImage.isDisposed() && key.equals(viewportKey))
 			return viewportImage;
 		disposeViewportImage();
-		ImageProcessor vp = sampleViewport(ip, vw, vh);
+		ImageProcessor vp = sampleViewport(ip, srcRect, vw, vh, maximum);
 		viewportImage = vp.createSwtImage();
 		viewportKey = key;
 		return viewportImage;
@@ -1009,24 +1124,32 @@ public class ImageCanvas extends Canvas implements MouseListener, MouseWheelList
 	 * nearest neighbour at the device pixel centres, as Java2D in AWT ImageJ), given to SWT as
 	 * the image data of this zoom. The image has dw x dh points and is drawn 1:1 (no scaling
 	 * by SWT or the system). Other zooms (e.g. the window on another monitor) are derived from
-	 * the device data (nearest neighbour) until the next repaint samples them again.
+	 * the device data (nearest neighbour) until the next repaint samples them again. While the
+	 * view moves: sampled for each point (100 %), SWT enlarges it to the monitor zoom.
 	 */
-	private Image getDeviceViewportImage(ImageProcessor ip, int dw, int dh, int zoom) {
+	private Image getDeviceViewportImage(ImageProcessor ip, int dw, int dh, int zoom, boolean moving) {
 
 		int pw = Math.max(1, dw), ph = Math.max(1, dh);
-		int vw = Math.max(1, (int)Math.round(pw * zoom / 100.0));
-		int vh = Math.max(1, (int)Math.round(ph * zoom / 100.0));
-		String key = srcRect + " " + pw + "x" + ph + " zoom " + zoom + " " + getViewportContentKey(ip);
+		int sampleZoom = zoom;
+		if(moving && zoom > 100 && (srcRect.width > pw || srcRect.height > ph)) {
+			sampleZoom = 100;
+			refineViewportLater();
+		}
+		int vw = Math.max(1, (int)Math.round(pw * sampleZoom / 100.0));
+		int vh = Math.max(1, (int)Math.round(ph * sampleZoom / 100.0));
+		boolean maximum = useViewportMaximum(moving);
+		String key = srcRect + " " + pw + "x" + ph + " zoom " + sampleZoom + (maximum ? " max " : " ") + getViewportContentKey(ip);
 		if(viewportImage != null && !viewportImage.isDisposed() && key.equals(viewportKey))
 			return viewportImage;
 		disposeViewportImage();
-		ImageProcessor vp = sampleViewport(ip, vw, vh);
+		ImageProcessor vp = sampleViewport(ip, srcRect, vw, vh, maximum);
 		/* The display data directly (no SWT image of the sampled region in between) */
 		ImageData device = vp.createSwtImageData();
 		/* SWT needs the data at 100 % when the image is created */
-		ImageData points = device.scaledTo(pw, ph);
+		ImageData points = sampleZoom == 100 ? device : device.scaledTo(pw, ph);
+		int sampled = sampleZoom;
 		viewportImage = new Image(getDisplay(), (ImageDataProvider)z -> {
-			if(z == zoom)
+			if(z == sampled)
 				return device;
 			if(z == 100)
 				return points;
@@ -1041,14 +1164,68 @@ public class ImageCanvas extends Canvas implements MouseListener, MouseWheelList
 	 * (composite mode), else the processor (also the current channel in the color and grayscale
 	 * modes of a composite: it has the LUT and the display range of its channel).
 	 */
-	private ImageProcessor sampleViewport(ImageProcessor ip, int vw, int vh) {
+	private ImageProcessor sampleViewport(ImageProcessor ip, Rectangle r, int vw, int vh, boolean maximum) {
 
 		if(imp instanceof CompositeImage) {
-			ImageProcessor vp = ((CompositeImage)imp).getViewportComposite(srcRect.x, srcRect.y, srcRect.width, srcRect.height, vw, vh);
+			ImageProcessor vp = ((CompositeImage)imp).getViewportComposite(r.x, r.y, r.width, r.height, vw, vh, maximum);
 			if(vp != null)
 				return vp;
 		}
-		return getViewportProcessor(ip, srcRect.x, srcRect.y, srcRect.width, srcRect.height, vw, vh);
+		return getViewportProcessor(ip, r.x, r.y, r.width, r.height, vw, vh, maximum);
+	}
+
+	/*
+	 * While scrolling over unchanged content: an image of the visible region with a margin
+	 * (VIEWPORT_MARGIN on each side, within the image), sampled with the steps of the view
+	 * (vw x vh samples for srcRect). As long as the visible region stays inside it and its size
+	 * does not change, only viewportSource moves. Its grid is that of the margin region: the
+	 * view can be up to half a sample off its exact position, the exact image follows at rest
+	 * (refineViewportLater()). Returns null if the margin would not cover more than the view
+	 * (the whole image is visible).
+	 */
+	private Image getMarginImage(ImageProcessor ip, int vw, int vh, boolean maximum, String content) {
+
+		String key = "margin " + srcRect.width + "x" + srcRect.height + " " + vw + "x" + vh + " " + content;
+		Rectangle m = marginRegion;
+		boolean inside = m != null && srcRect.x >= m.x && srcRect.y >= m.y && srcRect.x + srcRect.width <= m.x + m.width && srcRect.y + srcRect.height <= m.y + m.height;
+		if(!(inside && key.equals(viewportKey) && viewportImage != null && !viewportImage.isDisposed())) {
+			int mx = (int)Math.ceil(srcRect.width * VIEWPORT_MARGIN), my = (int)Math.ceil(srcRect.height * VIEWPORT_MARGIN);
+			int x0 = Math.max(0, srcRect.x - mx), y0 = Math.max(0, srcRect.y - my);
+			int x1 = Math.min(imageWidth, srcRect.x + srcRect.width + mx), y1 = Math.min(imageHeight, srcRect.y + srcRect.height + my);
+			/* The samples of the margin region with the steps of the view */
+			int mw = Math.max(vw, (int)Math.round((x1 - x0) * (double)vw / srcRect.width));
+			int mh = Math.max(vh, (int)Math.round((y1 - y0) * (double)vh / srcRect.height));
+			if(mw == vw && mh == vh)
+				return null;
+			m = new Rectangle(x0, y0, x1 - x0, y1 - y0);
+			disposeViewportImage();
+			ImageProcessor vp = sampleViewport(ip, m, mw, mh, maximum);
+			viewportImage = vp.createSwtImage();
+			viewportKey = key;
+			marginRegion = m;
+		}
+		Rectangle b = viewportImage.getBounds();
+		int sx = (int)Math.round((srcRect.x - m.x) * (double)b.width / m.width);
+		int sy = (int)Math.round((srcRect.y - m.y) * (double)b.height / m.height);
+		sx = Math.max(0, Math.min(b.width - vw, sx));
+		sy = Math.max(0, Math.min(b.height - vh, sy));
+		viewportSource = new Rectangle(sx, sy, vw, vh);
+		return viewportImage;
+	}
+
+	/*
+	 * Maximum sampling if it is on: while the view moves only for regions up to
+	 * MAXIMUM_MOVING_PIXELS (it reads all pixels of the region), larger ones follow at rest.
+	 */
+	private boolean useViewportMaximum(boolean moving) {
+
+		if(!viewportMaximum)
+			return false;
+		if(moving && (long)srcRect.width * srcRect.height > MAXIMUM_MOVING_PIXELS) {
+			refineViewportLater();
+			return false;
+		}
+		return true;
 	}
 
 	/* The content of the viewport image: the pixels, for a composite also its display state */
@@ -1068,6 +1245,16 @@ public class ImageCanvas extends Canvas implements MouseListener, MouseWheelList
 	 */
 	public static ImageProcessor getViewportProcessor(ImageProcessor ip, int x0, int y0, int w, int h, int vw, int vh) {
 
+		return getViewportProcessor(ip, x0, y0, w, h, vw, vh, false);
+	}
+
+	/**
+	 * As getViewportProcessor(ip, x0, y0, w, h, vw, vh); with maximum each pixel along an axis
+	 * that is zoomed out (w &gt; vw, h &gt; vh) is the largest value of the image pixels it covers
+	 * (see setViewportMaximum()), along the other axis the pixel under its centre.
+	 */
+	public static ImageProcessor getViewportProcessor(ImageProcessor ip, int x0, int y0, int w, int h, int vw, int vh, boolean maximum) {
+
 		// IntProcessor: createProcessor() of ColorProcessor would give an RGB image
 		ImageProcessor vp = ip instanceof IntProcessor ? new IntProcessor(vw, vh) : ip.createProcessor(vw, vh);
 		Object src = ip.getPixels();
@@ -1084,25 +1271,35 @@ public class ImageCanvas extends Canvas implements MouseListener, MouseWheelList
 		int[] xs = new int[vw];
 		for(int x = 0; x < vw; x++)
 			xs[x] = x0 + (int)((incX / 2 + x * incX) >> 32);
-		for(int y = 0; y < vh; y++) {
-			int row = (int)((y0 + ((incY / 2 + y * incY) >> 32)) * width);
-			int k = y * vw;
-			if(src instanceof byte[] s)
-				for(int x = 0; x < vw; x++)
-					((byte[])dst)[k + x] = s[row + xs[x]];
-			else if(src instanceof short[] s)
-				for(int x = 0; x < vw; x++)
-					((short[])dst)[k + x] = s[row + xs[x]];
-			else if(src instanceof float[] s)
-				for(int x = 0; x < vw; x++)
-					((float[])dst)[k + x] = s[row + xs[x]];
-			else if(src instanceof int[] s)
-				for(int x = 0; x < vw; x++)
-					((int[])dst)[k + x] = s[row + xs[x]];
-			else if(src instanceof double[] s)
-				for(int x = 0; x < vw; x++)
-					((double[])dst)[k + x] = s[row + xs[x]];
-		}
+		java.util.function.IntConsumer sampleRow;
+		if(maximum && (w > vw || h > vh))
+			sampleRow = maximumRows(ip, src, dst, x0, y0, w, h, vw, vh, xs, incY);
+		else
+			sampleRow = y -> {
+				int row = (int)((y0 + ((incY / 2 + y * incY) >> 32)) * width);
+				int k = y * vw;
+				if(src instanceof byte[] s)
+					for(int x = 0; x < vw; x++)
+						((byte[])dst)[k + x] = s[row + xs[x]];
+				else if(src instanceof short[] s)
+					for(int x = 0; x < vw; x++)
+						((short[])dst)[k + x] = s[row + xs[x]];
+				else if(src instanceof float[] s)
+					for(int x = 0; x < vw; x++)
+						((float[])dst)[k + x] = s[row + xs[x]];
+				else if(src instanceof int[] s)
+					for(int x = 0; x < vw; x++)
+						((int[])dst)[k + x] = s[row + xs[x]];
+				else if(src instanceof double[] s)
+					for(int x = 0; x < vw; x++)
+						((double[])dst)[k + x] = s[row + xs[x]];
+			};
+		/* The rows are independent: in parallel for a large viewport or region (the same result) */
+		if((long)vw * vh >= ImageProcessor.PARALLEL_PIXELS || (maximum && (long)w * h >= ImageProcessor.PARALLEL_PIXELS))
+			java.util.stream.IntStream.range(0, vh).parallel().forEach(sampleRow);
+		else
+			for(int y = 0; y < vh; y++)
+				sampleRow.accept(y);
 		/*
 		 * The display. 8-bit: the current LUT of the image, which contains its display range and
 		 * the red of a threshold (getColorModel() would be the base LUT). 16 and 32-bit: the LUT,
@@ -1123,12 +1320,151 @@ public class ImageCanvas extends Canvas implements MouseListener, MouseWheelList
 		return vp;
 	}
 
+	/*
+	 * Maximum sampling (see getViewportProcessor()): the rows of the viewport, each pixel the
+	 * largest value of the image pixels [xa, xb) x [ya, yb) it covers. Along an axis that is not
+	 * zoomed out one pixel (the nearest, xs and the rows of the nearest sampling). Unsigned for
+	 * 8 and 16-bit, each channel for RGB, NaN only if all covered pixels are NaN.
+	 */
+	private static java.util.function.IntConsumer maximumRows(ImageProcessor ip, Object src, Object dst, int x0, int y0, int w, int h, int vw, int vh, int[] xs, long incY) {
+
+		long width = ip.getWidth();
+		int[] xa = new int[vw], xb = new int[vw];
+		for(int x = 0; x < vw; x++) {
+			if(w > vw) {
+				xa[x] = x0 + (int)((long)x * w / vw);
+				xb[x] = x0 + (int)((long)(x + 1) * w / vw);
+			} else {
+				xa[x] = xs[x];
+				xb[x] = xs[x] + 1;
+			}
+		}
+		int[] ya = new int[vh], yb = new int[vh];
+		for(int y = 0; y < vh; y++) {
+			if(h > vh) {
+				ya[y] = y0 + (int)((long)y * h / vh);
+				yb[y] = y0 + (int)((long)(y + 1) * h / vh);
+			} else {
+				ya[y] = y0 + (int)((incY / 2 + y * incY) >> 32);
+				yb[y] = ya[y] + 1;
+			}
+		}
+		boolean rgb = ip instanceof ColorProcessor && !(ip instanceof IntProcessor);
+		return y -> {
+			int k = y * vw;
+			if(src instanceof byte[] s) {
+				byte[] d = (byte[])dst;
+				for(int x = 0; x < vw; x++) {
+					int m = 0;
+					for(long r = ya[y]; r < yb[y]; r++) {
+						int row = (int)(r * width);
+						for(int c = xa[x]; c < xb[x]; c++)
+							m = Math.max(m, s[row + c] & 0xff);
+					}
+					d[k + x] = (byte)m;
+				}
+			} else if(src instanceof short[] s) {
+				short[] d = (short[])dst;
+				for(int x = 0; x < vw; x++) {
+					int m = 0;
+					for(long r = ya[y]; r < yb[y]; r++) {
+						int row = (int)(r * width);
+						for(int c = xa[x]; c < xb[x]; c++)
+							m = Math.max(m, s[row + c] & 0xffff);
+					}
+					d[k + x] = (short)m;
+				}
+			} else if(src instanceof float[] s) {
+				float[] d = (float[])dst;
+				for(int x = 0; x < vw; x++) {
+					float m = Float.NaN;
+					for(long r = ya[y]; r < yb[y]; r++) {
+						int row = (int)(r * width);
+						for(int c = xa[x]; c < xb[x]; c++) {
+							float v = s[row + c];
+							if(v > m || m != m)
+								m = v;
+						}
+					}
+					d[k + x] = m;
+				}
+			} else if(src instanceof double[] s) {
+				double[] d = (double[])dst;
+				for(int x = 0; x < vw; x++) {
+					double m = Double.NaN;
+					for(long r = ya[y]; r < yb[y]; r++) {
+						int row = (int)(r * width);
+						for(int c = xa[x]; c < xb[x]; c++) {
+							double v = s[row + c];
+							if(v > m || m != m)
+								m = v;
+						}
+					}
+					d[k + x] = m;
+				}
+			} else if(src instanceof int[] s) {
+				int[] d = (int[])dst;
+				for(int x = 0; x < vw; x++) {
+					int m;
+					if(rgb) { // each channel (alpha, red, green, blue)
+						int a = 0, rd = 0, g = 0, b = 0;
+						for(long r = ya[y]; r < yb[y]; r++) {
+							int row = (int)(r * width);
+							for(int c = xa[x]; c < xb[x]; c++) {
+								int v = s[row + c];
+								a = Math.max(a, v >>> 24);
+								rd = Math.max(rd, (v >> 16) & 0xff);
+								g = Math.max(g, (v >> 8) & 0xff);
+								b = Math.max(b, v & 0xff);
+							}
+						}
+						m = (a << 24) | (rd << 16) | (g << 8) | b;
+					} else {
+						m = Integer.MIN_VALUE;
+						for(long r = ya[y]; r < yb[y]; r++) {
+							int row = (int)(r * width);
+							for(int c = xa[x]; c < xb[x]; c++)
+								m = Math.max(m, s[row + c]);
+						}
+					}
+					d[k + x] = m;
+				}
+			}
+		};
+	}
+
+	/*
+	 * True if the visible region or the size on the screen changed since the last viewport and
+	 * the change before was less than MOVE_NANOS ago (a continuous movement).
+	 */
+	private boolean isViewportMoving(int dw, int dh) {
+
+		String geometry = srcRect.x + "," + srcRect.y + "," + srcRect.width + "," + srcRect.height + " " + dw + "x" + dh;
+		boolean moving = false;
+		if(viewportGeometry != null && !geometry.equals(viewportGeometry)) {
+			long now = System.nanoTime();
+			moving = now - viewportGeometryChanged < MOVE_NANOS;
+			viewportGeometryChanged = now;
+		}
+		viewportGeometry = geometry;
+		return moving;
+	}
+
+	/* A repaint at full resolution REFINE_MILLIS after the last frame of a movement (rescheduled by each frame) */
+	private void refineViewportLater() {
+
+		if(!isDisposed())
+			getDisplay().timerExec(REFINE_MILLIS, viewportRefine);
+	}
+
 	private void disposeViewportImage() {
 
 		if(viewportImage != null && !viewportImage.isDisposed())
 			viewportImage.dispose();
 		viewportImage = null;
 		viewportKey = null;
+		viewportSource = null;
+		marginRegion = null;
 	}
 
 	private void setInterpolation(Graphics g, boolean interpolate) {
@@ -1286,6 +1622,7 @@ public class ImageCanvas extends Canvas implements MouseListener, MouseWheelList
 		 * all.
 		 */
 		boolean needBounds = visible != null || minLabelSize > 0;
+		barAnchors = fitToParent ? getBarAnchors(overlay) : null;
 		int drawn = 0, labelled = 0;
 		for(int i = 0; i < n; i++) {
 			if(overlay == null)
@@ -1327,7 +1664,7 @@ public class ImageCanvas extends Canvas implements MouseListener, MouseWheelList
 				boolean match = (c == 0 || c == channel) && (z == 0 || z == slice) && (t == 0 || t == frame);
 				// IJ.log("drawOverlay1: i="+i+", pos="+roi.getPosition()+" "+c+" "+z+" "+t+" "+match+" "+roiManagerShowAllMode);
 				if(match || roiManagerShowAllMode || position == PointRoi.POINTWISE_POSITION)
-					drawRoi(g, roi, labelIndex);
+					drawOverlayRoi(g, roi, labelIndex);
 			} else {
 				int position = stackSize > 1 ? roi.getPosition() : 0;
 				if(stackSize > 1 && position == 0 && c == 1) {
@@ -1345,7 +1682,7 @@ public class ImageCanvas extends Canvas implements MouseListener, MouseWheelList
 				if((roi instanceof PointRoi) && Prefs.showAllPoints)
 					position = 0;
 				if(position == 0 || position == currentImage || roiManagerShowAllMode)
-					drawRoi(g, roi, labelIndex);
+					drawOverlayRoi(g, roi, labelIndex);
 			}
 		}
 		if(debugCulling)
@@ -1353,6 +1690,107 @@ public class ImageCanvas extends Canvas implements MouseListener, MouseWheelList
 		((Graphics2D)g).setStroke(Roi.onePixelWide);
 		drawNames = false;
 		font = null;
+	}
+
+	/*
+	 * Chart view: a calibration bar is drawn unstretched (the smaller stretch of the canvas in x
+	 * and y for both) and a scale bar is stretched only along its length (its length is a
+	 * distance in the image: the horizontal bar keeps the stretch in x, the vertical one in y);
+	 * thickness and text are unstretched. Each bar stays at the corner of the image it was placed
+	 * at (see getBarAnchors()). The other overlays: as the image.
+	 */
+	private void drawOverlayRoi(Graphics g, Roi roi, int index) {
+
+		String name = roi.getName();
+		double[] anchor = barAnchors != null && name != null ? barAnchors.get(name) : null;
+		if(anchor == null) {
+			drawRoi(g, roi, index);
+			return;
+		}
+		float ax = aspectRatioX, ay = aspectRatioY;
+		float u = Math.min(ax, ay);
+		float bx = u, by = u;
+		double anchorX = anchor[0], anchorY = anchor[1];
+		if(SCALE_BAR.equals(name)) {
+			java.awt.Rectangle r = roi.getBounds();
+			boolean vertical = roi instanceof TextRoi ? ((TextRoi)roi).getAngle() != 0 : r.height > r.width;
+			if(roi instanceof TextRoi) {
+				/* The label: unstretched, centred where the stretched bar has its centre (ScaleBar centres it on the bar) */
+				double[] centre = barAnchors.get(SCALE_BAR + (vertical ? "v" : "h"));
+				if(centre != null && vertical)
+					anchorY = centre[0];
+				else if(centre != null)
+					anchorX = centre[0];
+			} else if(vertical)
+				by = ay;
+			else
+				bx = ax;
+		}
+		/* Drawn with the stretch bx, by: moved so that the anchor is where the stretched image has it */
+		double dx = (anchorX - srcRect.x) * magnification * (ax - bx);
+		double dy = (anchorY - srcRect.y) * magnification * (ay - by);
+		Graphics2D g2d = (Graphics2D)g;
+		java.awt.geom.AffineTransform saved = g2d.getTransform();
+		barAspectX = bx;
+		barAspectY = by;
+		aspectRatioX = bx;
+		aspectRatioY = by;
+		try {
+			g2d.translate(dx, dy);
+			drawRoi(g, roi, index);
+		} finally {
+			barAspectX = barAspectY = 0;
+			aspectRatioX = ax;
+			aspectRatioY = ay;
+			g2d.setTransform(saved);
+		}
+	}
+
+	/*
+	 * Chart view: for the calibration and the scale bar of the overlay (their parts have the
+	 * names "|CB|" and "|SB|") the corner of the image they were placed at: of the bounds of all
+	 * their parts, in x and y the side nearer to its image edge.
+	 */
+	private java.util.Map<String, double[]> getBarAnchors(Overlay overlay) {
+
+		java.util.Map<String, double[]> anchors = null;
+		if(overlay == null)
+			return null;
+		for(String name : new String[]{CALIBRATION_BAR, SCALE_BAR}) {
+			java.awt.Rectangle u = null;
+			for(int i = 0; i < overlay.size(); i++) {
+				Roi roi = overlay.get(i);
+				if(roi != null && name.equals(roi.getName()))
+					u = u == null ? roi.getBounds() : u.union(roi.getBounds());
+			}
+			if(u == null)
+				continue;
+			if(anchors == null)
+				anchors = new java.util.HashMap<>();
+			/* The edge with the smaller gap (a bar larger than the image extends past the other one) */
+			double x = Math.abs(imageWidth - (u.x + u.width)) < Math.abs(u.x) ? u.x + u.width : u.x;
+			double y = Math.abs(imageHeight - (u.y + u.height)) < Math.abs(u.y) ? u.y + u.height : u.y;
+			anchors.put(name, new double[]{x, y});
+		}
+		if(anchors != null && anchors.containsKey(SCALE_BAR)) {
+			/* The centres of the horizontal and the vertical scale bar: the thinnest of their rectangles */
+			java.awt.Rectangle h = null, v = null;
+			for(int i = 0; i < overlay.size(); i++) {
+				Roi roi = overlay.get(i);
+				if(roi == null || roi instanceof TextRoi || !SCALE_BAR.equals(roi.getName()))
+					continue;
+				java.awt.Rectangle r = roi.getBounds();
+				if(r.width >= r.height && (h == null || r.height < h.height))
+					h = r;
+				if(r.height > r.width && (v == null || r.width < v.width))
+					v = r;
+			}
+			if(h != null)
+				anchors.put(SCALE_BAR + "h", new double[]{h.x + h.width / 2.0});
+			if(v != null)
+				anchors.put(SCALE_BAR + "v", new double[]{v.y + v.height / 2.0});
+		}
+		return anchors;
 	}
 
 	/**
@@ -2553,8 +2991,8 @@ public class ImageCanvas extends Canvas implements MouseListener, MouseWheelList
 		// System.out.println(flags);
 		java.awt.event.MouseEvent evt = SWTUtils.toAwtMouseEvent(e);
 		calculateAspectRatio();
-		startX = (int)(e.x / aspectRatioX);
-		startY = (int)(e.y / aspectRatioY);
+		startX = toViewX(e.x);
+		startY = toViewY(e.y);
 		// System.out.println(flags);
 		/* ImageJ starts here (mousePressed)! */
 		showCursorStatus = true;
@@ -2571,8 +3009,8 @@ public class ImageCanvas extends Canvas implements MouseListener, MouseWheelList
 		// int y = e.getY();
 		/* Using SWT! */
 		calculateAspectRatio();
-		int x = (int)(e.x / aspectRatioX);
-		int y = (int)(e.y / aspectRatioY);
+		int x = toViewX(e.x);
+		int y = toViewY(e.y);
 		// if ((e.stateMask & SWT.SHIFT) != 0 && e.button == 1)
 		// flags = e.getModifiers();
 		// if (toolID != Toolbar.MAGNIFIER
@@ -2760,8 +3198,8 @@ public class ImageCanvas extends Canvas implements MouseListener, MouseWheelList
 		// int sx = e.getX();
 		// int sy = e.getY();
 		calculateAspectRatio();
-		int sx = (int)(e.x / aspectRatioX);
-		int sy = (int)(e.y / aspectRatioY);
+		int sx = toViewX(e.x);
+		int sy = toViewY(e.y);
 		// int sx = e.x;
 		// int sy = e.y;
 		int ox = offScreenX(sx);
@@ -2857,8 +3295,8 @@ public class ImageCanvas extends Canvas implements MouseListener, MouseWheelList
 		// java.awt.event.MouseEvent evt = SWTUtils.toAwtMouseEvent(e);
 		java.awt.event.MouseEvent evt = SWTUtils.toAwtMouseEvent(e);
 		calculateAspectRatio();
-		int x = (int)(e.x / aspectRatioX);
-		int y = (int)(e.y / aspectRatioY);
+		int x = toViewX(e.x);
+		int y = toViewY(e.y);
 		xMouse = offScreenX(x);
 		yMouse = offScreenY(y);
 		mousePressedX = mousePressedY = -1;
@@ -2888,8 +3326,8 @@ public class ImageCanvas extends Canvas implements MouseListener, MouseWheelList
 		/* Converting SWT to AWT MouseEvents! */
 		java.awt.event.MouseEvent evt = SWTUtils.toAwtMouseEvent(e);
 		calculateAspectRatio();
-		int sx = (int)(e.x / aspectRatioX);
-		int sy = (int)(e.y / aspectRatioY);
+		int sx = toViewX(e.x);
+		int sy = toViewY(e.y);
 		int ox = offScreenX(sx);
 		int oy = offScreenY(sy);
 		Roi roi = imp.getRoi();
@@ -3169,8 +3607,8 @@ public class ImageCanvas extends Canvas implements MouseListener, MouseWheelList
 		}
 		isClicked = false;
 		calculateAspectRatio();
-		endX = (int)(e.x / aspectRatioX);
-		endY = (int)(e.y / aspectRatioY);
+		endX = toViewX(e.x);
+		endY = toViewY(e.y);
 		/* ImageJ starts here! */
 		if(pressTimer != null) {
 			pressTimer.cancel();
@@ -3180,8 +3618,8 @@ public class ImageCanvas extends Canvas implements MouseListener, MouseWheelList
 		// int oy = offScreenY(e.getY());
 		/* SWT mouse events! */
 		calculateAspectRatio();
-		int ox = offScreenX((int)(e.x / aspectRatioX));
-		int oy = offScreenY((int)(e.y / aspectRatioY));
+		int ox = offScreenX(toViewX(e.x));
+		int oy = offScreenY(toViewY(e.y));
 		Overlay overlay = imp.getOverlay();
 		if((overlay != null || showAllOverlay != null) && ox == mousePressedX && oy == mousePressedY) {
 			boolean cmdDown = IJ.isMacOSX() && evt.isMetaDown();
@@ -3315,14 +3753,14 @@ public class ImageCanvas extends Canvas implements MouseListener, MouseWheelList
 		/* Detect mouse drag - Left Button pressed! */
 		if((e.stateMask & SWT.BUTTON1) != 0) {
 			calculateAspectRatio();
-			endX = (int)(e.x / aspectRatioX);
-			endY = (int)(e.y / aspectRatioY);
+			endX = toViewX(e.x);
+			endY = toViewY(e.y);
 			mouseDragged(e);
 			return;
 		}
 		calculateAspectRatio();
-		int sx = (int)(e.x / aspectRatioX);
-		int sy = (int)(e.y / aspectRatioY);
+		int sx = toViewX(e.x);
+		int sy = toViewY(e.y);
 		int ox = offScreenX(sx);
 		int oy = offScreenY(sy);
 		// System.out.println(flags);
@@ -3501,20 +3939,77 @@ public class ImageCanvas extends Canvas implements MouseListener, MouseWheelList
 
 		Display.getDefault().syncExec(() -> {
 			if(fitToParent) {
-				float ix = getBounds().width;
-				float iy = getBounds().height;
-				float px = 0;
-				float py = 0;
-				px = srcRect.width;
-				py = srcRect.height;
-				/* Store the display aspect ratio for Mouse events! */
-				aspectRatioX = (float)((ix / px) / magnification);
-				aspectRatioY = (float)((iy / py) / magnification);
+				if(barAspectX > 0) {
+					/* A part of a calibration or scale bar is drawn (see drawOverlayRoi()) */
+					aspectRatioX = barAspectX;
+					aspectRatioY = barAspectY;
+					return;
+				}
+				/* Store the display aspect ratio for Mouse events! (the size the image is drawn to, see paint) */
+				Rectangle area = getClientArea();
+				setAspectRatio(area.width, area.height);
 			} else {
 				aspectRatioX = 1.0f;
 				aspectRatioY = 1.0f;
 			}
 		});
+	}
+
+	/**
+	 * Chart view (fitToParent): the screen x of the image x coordinate ox, computed exactly and
+	 * rounded once, as the stretched image is drawn (screenX() * aspectRatioX rounds to the
+	 * magnification first: overlays would be off by up to the stretch factor in pixels).
+	 */
+	public int fitScreenX(double ox) {
+
+		return (int)Math.round((ox - srcRect.x) * magnification * aspectRatioX);
+	}
+
+	/**
+	 * Chart view (fitToParent): the mouse x (canvas pixels) as the x of the unstretched view
+	 * that offScreenX() expects, so that offScreenX() gives the image pixel the stretched image
+	 * draws there (pixel k from fitScreenX(k) on). Dividing by aspectRatioX and rounding, then
+	 * rounding again in offScreenX(), gave the neighbouring pixel near the pixel borders. The
+	 * position within the pixel is kept as far as possible (offScreenXD()). Normal view: x.
+	 */
+	public int toViewX(int x) {
+
+		return fitToParent ? toView(x, aspectRatioX) : x;
+	}
+
+	/** Chart view: the mouse y as the y of the unstretched view (see toViewX()). */
+	public int toViewY(int y) {
+
+		return fitToParent ? toView(y, aspectRatioY) : y;
+	}
+
+	private int toView(int pos, float aspect) {
+
+		double scale = magnification * aspect; // screen pixels per image pixel
+		if(scale <= 0)
+			return pos;
+		int s = (int)Math.floor(pos / (double)aspect);
+		if(magnification < 1.0)
+			return s; // several image pixels per unit of the unstretched view
+		/* The pixel drawn at the centre of this screen pixel, then a view position inside it */
+		long k = (long)Math.floor((pos + 0.5) / scale);
+		int min = (int)Math.ceil(k * magnification), max = (int)Math.ceil((k + 1) * magnification) - 1;
+		return Math.max(min, Math.min(max, s));
+	}
+
+	/** Chart view (fitToParent): the screen y of the image y coordinate oy (see fitScreenX()). */
+	public int fitScreenY(double oy) {
+
+		return (int)Math.round((oy - srcRect.y) * magnification * aspectRatioY);
+	}
+
+	/* Chart view: the scaling of the image (srcRect) stretched to width x height, relative to the magnification */
+	private void setAspectRatio(int width, int height) {
+
+		if(srcRect.width <= 0 || srcRect.height <= 0 || magnification <= 0 || width <= 0 || height <= 0)
+			return;
+		aspectRatioX = (float)(((double)width / srcRect.width) / magnification);
+		aspectRatioY = (float)(((double)height / srcRect.height) / magnification);
 	}
 	// @Override
 	// public void keyPressed(KeyEvent e) {

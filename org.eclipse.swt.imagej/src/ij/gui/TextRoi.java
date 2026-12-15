@@ -231,10 +231,9 @@ public class TextRoi extends Roi {
 		int descent = metrics.getDescent();	
 		int i = 0;
 		int yy = 0;
-		/*Also calculate aspectRation. 1.0 for the normal image view!*/
-		ic.calculateAspectRatio();
-		int xi = (int)Math.round(getXBase()*ic.aspectRatioX);
-		int yi = (int)Math.round(getYBase()*ic.aspectRatioY);
+		/* Into the image: image coordinates (the stretch of the chart view is only on the screen) */
+		int xi = (int)Math.round(getXBase());
+		int yi = (int)Math.round(getYBase());
 		while (i<MAX_LINES && theText[i]!=null) {
 			switch (justification) {
 				case LEFT:
@@ -272,10 +271,17 @@ public class TextRoi extends Roi {
 			aspectRatioX = ic.aspectRatioX;
 			aspectRatioY = ic.aspectRatioY;
 		}
-		int sx = screenXD(getXBase()*aspectRatioX);
-		int sy = screenYD(getYBase()*aspectRatioY);
-		int swidth = (int)((bounds!=null?bounds.width:this.width)*mag*aspectRatioX);
-		int sheight = (int)((bounds!=null?bounds.height:this.height)*mag*aspectRatioY);
+		int sx = screenXD(getXBase());
+		int sy = screenYD(getYBase());
+		int swidth = (int)((bounds!=null?bounds.width:this.width)*mag);
+		int sheight = (int)((bounds!=null?bounds.height:this.height)*mag);
+		if (ic!=null && ic.isFitToParent()) { // chart view: where the stretched image draws it (see ImageCanvas.fitScreenX())
+			double bw = bounds!=null?bounds.width:this.width, bh = bounds!=null?bounds.height:this.height;
+			sx = fitScreenXD(getXBase());
+			sy = fitScreenYD(getYBase());
+			swidth = fitScreenXD(getXBase()+bw) - sx;
+			sheight = fitScreenYD(getYBase()+bh) - sy;
+		}
 		Rectangle r = null;
 		if (angle!=0.0)
 			drawText(g);
@@ -312,17 +318,33 @@ public class TextRoi extends Roi {
 		double heightd = bounds!=null?bounds.height:this.height;
 		int widthi = (int)Math.round(widthd);
 		int heighti = (int)Math.round(heightd);
+		/*
+		 * Chart view: the text unstretched (as the calibration bar, see ImageCanvas.drawOverlayRoi()),
+		 * scaled by the smaller stretch of the canvas, so it is not distorted and stays inside its box
+		 */
+		boolean fit = !nonScalable && ic!=null && ic.isFitToParent();
+		double unstretched = fit ? mag*Math.min(aspectRatioX, aspectRatioY) : mag;
 		Font font = getScaledFont();
+		if (fit && this.font!=null)
+			font = this.font.deriveFont((float)(this.font.getSize()*unstretched));
 		FontMetrics metrics = g.getFontMetrics(font);
 		int fontHeight = metrics.getHeight();
 		int descent = metrics.getDescent();
 		g.setFont(font);
 		Graphics2D g2d = (Graphics2D)g;
 		/*Also calculate aspectRation. 1.0 for the normal image view!*/
-		int sx = nonScalable?xi:screenXD(getXBase()*aspectRatioX);
-		int sy = nonScalable?yi:screenYD(getYBase()*aspectRatioY);
+		int sx = nonScalable?xi:screenXD(getXBase());
+		int sy = nonScalable?yi:screenYD(getYBase());
 		int sw = nonScalable?widthi:(int)(getMagnification()*widthd*aspectRatioX);
 		int sh = nonScalable?heighti:(int)(getMagnification()*heightd*aspectRatioY);
+		if (fit) {
+			/* The unstretched box at the stretched position: the side of the justification stays in place */
+			int left = fitScreenXD(getXBase()), right = fitScreenXD(getXBase()+widthd);
+			sw = (int)Math.round(widthd*unstretched);
+			sh = (int)Math.round(heightd*unstretched);
+			sx = justification==CENTER ? (left+right-sw)/2 : justification==RIGHT ? right-sw : left;
+			sy = fitScreenYD(getYBase());
+		}
 		AffineTransform at = null;
 		if (angle!=0.0) {
 			at = g2d.getTransform();

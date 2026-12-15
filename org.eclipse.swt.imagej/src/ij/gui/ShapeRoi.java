@@ -1357,15 +1357,17 @@ public class ShapeRoi extends Roi {
 		int osize = size;
 		size = (int)(size * mag);
 		Point p = ic.getCursorLoc();
-		int sx = ic.screenX(p.x);
-		int sy = ic.screenY(p.y);
 		int offset = (int)Math.round(ic.getMagnification() / 2.0);
 		if((osize & 1) == 0)
 			offset = 0; // not needed when brush width even
-		if(ic != null) {
-			ic.calculateAspectRatio();
-		}
-		g.drawOval((int)(sx - size / 2 + offset * ic.aspectRatioX), (int)(sy - size / 2 + offset * ic.aspectRatioY), (int)(size * ic.aspectRatioX), (int)(size * ic.aspectRatioY));
+		ic.calculateAspectRatio();
+		if(ic.isFitToParent()) {
+			/* Chart view: the brush stretched, centred where the stretched image draws its pixel (see ImageCanvas.fitScreenX()) */
+			int w = (int)(size * ic.aspectRatioX), h = (int)(size * ic.aspectRatioY);
+			int cx = ic.fitScreenX(p.x) + (int)(offset * ic.aspectRatioX), cy = ic.fitScreenY(p.y) + (int)(offset * ic.aspectRatioY);
+			g.drawOval(cx - w / 2, cy - h / 2, w, h);
+		} else
+			g.drawOval(ic.screenX(p.x) - size / 2 + offset, ic.screenY(p.y) - size / 2 + offset, size, size);
 	}
 
 	/**

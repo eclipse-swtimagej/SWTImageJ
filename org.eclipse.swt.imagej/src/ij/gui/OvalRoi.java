@@ -309,6 +309,18 @@ public class OvalRoi extends Roi {
 		}
 		int sw2 = (int)(0.14645 * width * mag * ic.aspectRatioX);
 		int sh2 = (int)(0.14645 * height * mag * ic.aspectRatioY);
+		if(ic.isFitToParent()) {
+			/* Chart view: the edges exactly where the stretched image draws them (see ImageCanvas.fitScreenX()) */
+			boolean sub = subPixelResolution() && bounds != null;
+			double bx = sub ? bounds.x : x, by = sub ? bounds.y : y;
+			double bw = sub ? bounds.width : width, bh = sub ? bounds.height : height;
+			sx1 = sub ? fitScreenXD(bx) : ic.fitScreenX(bx);
+			sy1 = sub ? fitScreenYD(by) : ic.fitScreenY(by);
+			sw = (sub ? fitScreenXD(bx + bw) : ic.fitScreenX(bx + bw)) - sx1;
+			sh = (sub ? fitScreenYD(by + bh) : ic.fitScreenY(by + bh)) - sy1;
+			sw2 = (int)(0.14645 * sw);
+			sh2 = (int)(0.14645 * sh);
+		}
 		int sx2 = sx1 + sw / 2;
 		int sy2 = sy1 + sh / 2;
 		int sx3 = sx1 + sw;

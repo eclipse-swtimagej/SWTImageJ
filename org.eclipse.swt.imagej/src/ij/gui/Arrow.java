@@ -96,9 +96,16 @@ public class Arrow extends Line {
 		}
 		if (!overlay) {
 			handleColor=Color.white;
-			drawHandle(g, screenXD(x1d* ic.aspectRatioX), screenYD(y1d* ic.aspectRatioY));
-			drawHandle(g, screenXD(x2d* ic.aspectRatioX), screenYD(y2d* ic.aspectRatioY));
-			drawHandle(g, (int)(screenXD(x1d+(x2d-x1d)/2.0)*ic.aspectRatioX), (int)(screenYD(y1d+(y2d-y1d)/2.0)*ic.aspectRatioY));
+			double xm = x1d+(x2d-x1d)/2.0, ym = y1d+(y2d-y1d)/2.0;
+			if (ic.isFitToParent()) { // chart view: where the stretched image draws them (see ImageCanvas.fitScreenX())
+				drawHandle(g, fitScreenXD(x1d), fitScreenYD(y1d));
+				drawHandle(g, fitScreenXD(x2d), fitScreenYD(y2d));
+				drawHandle(g, fitScreenXD(xm), fitScreenYD(ym));
+			} else {
+				drawHandle(g, screenXD(x1d), screenYD(y1d));
+				drawHandle(g, screenXD(x2d), screenYD(y2d));
+				drawHandle(g, screenXD(xm), screenYD(ym));
+			}
 		}
 		if (state!=NORMAL && imp!=null && imp.getRoi()!=null)
 			showStatus();

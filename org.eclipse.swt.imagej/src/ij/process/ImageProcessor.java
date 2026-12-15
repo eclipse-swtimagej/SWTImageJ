@@ -2737,8 +2737,49 @@ public abstract class ImageProcessor implements Cloneable {
 			rgbs[i] = new org.eclipse.swt.graphics.RGB(colorModel.getRed(i) & 0xFF, colorModel.getGreen(i) & 0xFF, colorModel.getBlue(i) & 0xFF);
 		org.eclipse.swt.graphics.ImageData data = new org.eclipse.swt.graphics.ImageData(width, height, colorModel.getPixelSize(),
 				new org.eclipse.swt.graphics.PaletteData(rgbs));
-		data.setPixels(0, 0, width * height, pixels8, 0);
+		setIndexedPixels(data, pixels8);
 		return data;
+	}
+
+	/*
+	 * The 8-bit display pixels (width x height, without padding) into the image data. One byte
+	 * per pixel: the rows copied directly (setPixels of SWT converts each pixel), else setPixels.
+	 */
+	static void setIndexedPixels(org.eclipse.swt.graphics.ImageData data, byte[] pixels8) {
+
+		int width = data.width, height = data.height;
+		if(data.depth == 8) {
+			for(int y = 0; y < height; y++)
+				System.arraycopy(pixels8, y * width, data.data, y * data.bytesPerLine, width);
+		} else
+			data.setPixels(0, 0, width * height, pixels8, 0);
+	}
+
+	/**
+	 * From this number of pixels the conversions for the display (the viewport of large images,
+	 * 16- and 32-bit to 8-bit) run in parallel on all CPU cores.
+	 */
+	public static final int PARALLEL_PIXELS = 1 << 18;
+
+	/** A loop over the indices from, to (exclusive) of a range of n elements (see forRange). */
+	public interface RangeLoop {
+
+		void run(int from, int to);
+	}
+
+	/**
+	 * Runs loop over 0 ... n - 1: in parallel blocks from PARALLEL_PIXELS elements, else in one
+	 * call. For loops whose elements are independent (the same result as one loop), e.g. the
+	 * conversions of pixels for the display.
+	 */
+	public static void forRange(int n, RangeLoop loop) {
+
+		if(n < PARALLEL_PIXELS) {
+			loop.run(0, n);
+			return;
+		}
+		int block = 1 << 16;
+		java.util.stream.IntStream.range(0, (n + block - 1) / block).parallel().forEach(b -> loop.run(b * block, Math.min(n, b * block + block)));
 	}
 
 	/** Returns this image as a BufferedImage. */
@@ -3441,7 +3482,6 @@ public abstract class ImageProcessor implements Cloneable {
 	 */
 	public void updateComposite(int[] rgbPixels, int mode) {
 
-		int redValue, greenValue, blueValue;
 		int size = width * height;
 		if(bytes == null || !lutAnimation)
 			bytes = create8BitImage();
@@ -3449,72 +3489,77 @@ public abstract class ImageProcessor implements Cloneable {
 			makeDefaultColorModel();
 		if(reds == null || cm != cm2)
 			updateLutBytes();
-		switch(mode) {
-			case UPDATE_RED: // update red channel
-				for(int i = 0; i < size; i++)
-					rgbPixels[i] = (rgbPixels[i] & 0xff00ffff) | (reds[bytes[i] & 0xff]);
-				break;
-			case UPDATE_GREEN: // update green channel
-				for(int i = 0; i < size; i++)
-					rgbPixels[i] = (rgbPixels[i] & 0xffff00ff) | (greens[bytes[i] & 0xff]);
-				break;
-			case UPDATE_BLUE: // update blue channel
-				for(int i = 0; i < size; i++)
-					rgbPixels[i] = (rgbPixels[i] & 0xffffff00) | blues[bytes[i] & 0xff];
-				break;
-			case SET_FIRST_CHANNEL:
-				for(int i = 0; i < size; i++) {
-					int index = bytes[i] & 0xff;
-					rgbPixels[i] = reds[index] | greens[index] | blues[index];
-				}
-				break;
-			case SUM_PROJECTION:
-				for(int i = 0; i < size; i++) {
-					int pixel = rgbPixels[i];
-					redValue = (pixel & 0x00ff0000) + reds[bytes[i] & 0xff];
-					greenValue = (pixel & 0x0000ff00) + greens[bytes[i] & 0xff];
-					blueValue = (pixel & 0x000000ff) + blues[bytes[i] & 0xff];
-					if(redValue > 16711680)
-						redValue = 16711680;
-					if(greenValue > 65280)
-						greenValue = 65280;
-					if(blueValue > 255)
-						blueValue = 255;
-					rgbPixels[i] = redValue | greenValue | blueValue;
-				}
-				break;
-			case MAX_PROJECTION:
-				for(int i = 0; i < size; i++) {
-					int pixel = rgbPixels[i];
-					int index = bytes[i] & 0xff;
-					redValue = reds[index] & 0x00ff0000;
-					if(redValue > (pixel & 0x00ff0000))
-						rgbPixels[i] = (rgbPixels[i] & 0xff00ffff) | redValue;
-					greenValue = greens[index] & 0x0000ff00;
-					if(greenValue > (pixel & 0x0000ff00))
-						rgbPixels[i] = (rgbPixels[i] & 0xffff00ff) | greenValue;
-					blueValue = blues[index] & 0xff;
-					if(blueValue > (pixel & 0xff))
-						rgbPixels[i] = (rgbPixels[i] & 0xffffff00) | blueValue;
-				}
-				break;
-			case MIN_PROJECTION:
-				int pixel;
-				for(int i = 0; i < size; i++) {
-					pixel = rgbPixels[i];
-					int index = bytes[i] & 0xff;
-					redValue = reds[index] & 0x00ff0000;
-					if(redValue < (pixel & 0x00ff0000))
-						rgbPixels[i] = (rgbPixels[i] & 0xff00ffff) | redValue;
-					greenValue = greens[index] & 0x0000ff00;
-					if(greenValue < (pixel & 0x0000ff00))
-						rgbPixels[i] = (rgbPixels[i] & 0xffff00ff) | greenValue;
-					blueValue = blues[index] & 0xff;
-					if(blueValue < (pixel & 0xff))
-						rgbPixels[i] = (rgbPixels[i] & 0xffffff00) | blueValue;
-				}
-				break;
-		}
+		byte[] bytes = this.bytes;
+		int[] reds = this.reds, greens = this.greens, blues = this.blues;
+		/* The pixels are independent: in parallel blocks for large images (see forRange) */
+		forRange(size, (from, to) -> {
+			int redValue, greenValue, blueValue;
+			switch(mode) {
+				case UPDATE_RED: // update red channel
+					for(int i = from; i < to; i++)
+						rgbPixels[i] = (rgbPixels[i] & 0xff00ffff) | (reds[bytes[i] & 0xff]);
+					break;
+				case UPDATE_GREEN: // update green channel
+					for(int i = from; i < to; i++)
+						rgbPixels[i] = (rgbPixels[i] & 0xffff00ff) | (greens[bytes[i] & 0xff]);
+					break;
+				case UPDATE_BLUE: // update blue channel
+					for(int i = from; i < to; i++)
+						rgbPixels[i] = (rgbPixels[i] & 0xffffff00) | blues[bytes[i] & 0xff];
+					break;
+				case SET_FIRST_CHANNEL:
+					for(int i = from; i < to; i++) {
+						int index = bytes[i] & 0xff;
+						rgbPixels[i] = reds[index] | greens[index] | blues[index];
+					}
+					break;
+				case SUM_PROJECTION:
+					for(int i = from; i < to; i++) {
+						int pixel = rgbPixels[i];
+						redValue = (pixel & 0x00ff0000) + reds[bytes[i] & 0xff];
+						greenValue = (pixel & 0x0000ff00) + greens[bytes[i] & 0xff];
+						blueValue = (pixel & 0x000000ff) + blues[bytes[i] & 0xff];
+						if(redValue > 16711680)
+							redValue = 16711680;
+						if(greenValue > 65280)
+							greenValue = 65280;
+						if(blueValue > 255)
+							blueValue = 255;
+						rgbPixels[i] = redValue | greenValue | blueValue;
+					}
+					break;
+				case MAX_PROJECTION:
+					for(int i = from; i < to; i++) {
+						int pixel = rgbPixels[i];
+						int index = bytes[i] & 0xff;
+						redValue = reds[index] & 0x00ff0000;
+						if(redValue > (pixel & 0x00ff0000))
+							rgbPixels[i] = (rgbPixels[i] & 0xff00ffff) | redValue;
+						greenValue = greens[index] & 0x0000ff00;
+						if(greenValue > (pixel & 0x0000ff00))
+							rgbPixels[i] = (rgbPixels[i] & 0xffff00ff) | greenValue;
+						blueValue = blues[index] & 0xff;
+						if(blueValue > (pixel & 0xff))
+							rgbPixels[i] = (rgbPixels[i] & 0xffffff00) | blueValue;
+					}
+					break;
+				case MIN_PROJECTION:
+					for(int i = from; i < to; i++) {
+						int pixel = rgbPixels[i];
+						int index = bytes[i] & 0xff;
+						redValue = reds[index] & 0x00ff0000;
+						if(redValue < (pixel & 0x00ff0000))
+							rgbPixels[i] = (rgbPixels[i] & 0xff00ffff) | redValue;
+						greenValue = greens[index] & 0x0000ff00;
+						if(greenValue < (pixel & 0x0000ff00))
+							rgbPixels[i] = (rgbPixels[i] & 0xffff00ff) | greenValue;
+						blueValue = blues[index] & 0xff;
+						if(blueValue < (pixel & 0xff))
+							rgbPixels[i] = (rgbPixels[i] & 0xffffff00) | blueValue;
+					}
+					break;
+			}
+		});
 		lutAnimation = false;
 	}
 

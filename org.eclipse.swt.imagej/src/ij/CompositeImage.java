@@ -504,6 +504,15 @@ public class CompositeImage extends ImagePlus {
 	 */
 	public synchronized ImageProcessor getViewportComposite(int x, int y, int w, int h, int vw, int vh) {
 
+		return getViewportComposite(x, y, w, h, vw, vh, false);
+	}
+
+	/**
+	 * As getViewportComposite(x, y, w, h, vw, vh); with maximum each channel is sampled with the
+	 * maximum of the covered pixels (see ImageCanvas.setViewportMaximum()) before it is mixed.
+	 */
+	public synchronized ImageProcessor getViewportComposite(int x, int y, int w, int h, int vw, int vh, boolean maximum) {
+
 		int nChannels = getNChannels();
 		if(mode != COMPOSITE || nChannels == 1 || cip == null || nChannels > cip.length)
 			return null;
@@ -513,7 +522,7 @@ public class CompositeImage extends ImagePlus {
 		for(int i = 0; i < nChannels; i++) {
 			/* The inverted composite reads all channels */
 			if(active[i] || projectionMode == ImageProcessor.INVERT_PROJECTION)
-				vcip[i] = ij.gui.ImageCanvas.getViewportProcessor(cip[i], x, y, w, h, vw, vh);
+				vcip[i] = ij.gui.ImageCanvas.getViewportProcessor(cip[i], x, y, w, h, vw, vh, maximum);
 		}
 		int[] rgb = new int[vw * vh];
 		if(projectionMode == ImageProcessor.INVERT_PROJECTION) {
@@ -583,53 +592,59 @@ public class CompositeImage extends ImagePlus {
 					break;
 			}
 		}
-		int value;
-		int[] v = new int[nChn];
-		int[] r = new int[nChn];
-		int[] g = new int[nChn];
-		int[] b = new int[nChn];
-		int sumR, sumG, sumB;
-		int newR, newG, newB;
-		for(int idx = 0; idx < w * h; idx++) {
-			for(int c = 0; c < nChn; c++) {
-				switch(bitDepth) {
-					case 8:
-						v[c] = (int)Math.floor(((in8[c][idx] & 0xff) - mins[c]) * scale[c]);
-						break;
-					case 16:
-						v[c] = (int)Math.floor(((in16[c][idx] & 0xffff) - mins[c]) * scale[c]);
-						break;
-					case 32:
-						v[c] = (int)Math.floor((in32[c][idx] - mins[c]) * scale[c]);
-						break;
-					case 64:
-						v[c] = (int)Math.floor((in64[c][idx] - mins[c]) * scale[c]);
-						break;
+		byte[][] p8 = in8;
+		short[][] p16 = in16;
+		float[][] p32 = in32;
+		double[][] p64 = in64;
+		int nActive = nChnActive;
+		/* The pixels are independent: in parallel blocks, each with its own temporary arrays */
+		ij.process.ImageProcessor.forRange(w * h, (from, to) -> {
+			int[] v = new int[nChn];
+			int[] r = new int[nChn];
+			int[] g = new int[nChn];
+			int[] b = new int[nChn];
+			int sumR, sumG, sumB;
+			int newR, newG, newB;
+			for(int idx = from; idx < to; idx++) {
+				for(int c = 0; c < nChn; c++) {
+					switch(bitDepth) {
+						case 8:
+							v[c] = (int)Math.floor(((p8[c][idx] & 0xff) - mins[c]) * scale[c]);
+							break;
+						case 16:
+							v[c] = (int)Math.floor(((p16[c][idx] & 0xffff) - mins[c]) * scale[c]);
+							break;
+						case 32:
+							v[c] = (int)Math.floor((p32[c][idx] - mins[c]) * scale[c]);
+							break;
+						case 64:
+							v[c] = (int)Math.floor((p64[c][idx] - mins[c]) * scale[c]);
+							break;
+					}
+					v[c] = Math.min(v[c], 255);
+					v[c] = Math.max(v[c], 0);
+					r[c] = luts[c].getRed(v[c]);
+					g[c] = luts[c].getGreen(v[c]);
+					b[c] = luts[c].getBlue(v[c]);
 				}
-				v[c] = Math.min(v[c], 255);
-				v[c] = Math.max(v[c], 0);
-				r[c] = luts[c].getRed(v[c]);
-				g[c] = luts[c].getGreen(v[c]);
-				b[c] = luts[c].getBlue(v[c]);
-			}
-			// Modify 'composite merge' condition here
-			sumR = sumG = sumB = 0;
-			for(int c = 0; c < nChn; c++) {
-				if(chnActive[c]) {
-					sumR += r[c];
-					sumG += g[c];
-					sumB += b[c];
+				// Modify 'composite merge' condition here
+				sumR = sumG = sumB = 0;
+				for(int c = 0; c < nChn; c++) {
+					if(chnActive[c]) {
+						sumR += r[c];
+						sumG += g[c];
+						sumB += b[c];
+					}
 				}
+				newR = sumR - (nActive - 1) * 255;
+				newG = sumG - (nActive - 1) * 255;
+				newB = sumB - (nActive - 1) * 255;
+				newR = Math.max(newR, 0);
+				newG = Math.max(newG, 0);
+				newB = Math.max(newB, 0);
+				rgbPixels[idx] = newR * 256 * 256 + newG * 256 + newB;
 			}
-			newR = sumR - (nChnActive - 1) * 255;
-			newG = sumG - (nChnActive - 1) * 255;
-			newB = sumB - (nChnActive - 1) * 255;
-			newR = Math.max(newR, 0);
-			newG = Math.max(newG, 0);
-			newB = Math.max(newB, 0);
-			value = newR * 256 * 256 + newG * 256 + newB;
-			rgbPixels[idx] = value;
-		}
+		});
 	}
 
 	void createImage() {

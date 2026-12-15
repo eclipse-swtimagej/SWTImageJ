@@ -286,10 +286,7 @@ public class PolygonRoi extends Roi {
 					xSplineTemp[i] = xSpline[i] * ic.aspectRatioX;
 					ySplineTemp[i] = ySpline[i] * ic.aspectRatioY;
 				}
-				for(int i = 0; i < xp2.length; i++) {
-					xp2[i] = (int)(xp2[i] * ic.aspectRatioX);
-					yp2[i] = (int)(yp2[i] * ic.aspectRatioY);
-				}
+				fitPolygon();
 				/* Important to rescale to the normal ImageJ view (isotropic)! */
 			} else {
 				ic.calculateAspectRatio();
@@ -317,10 +314,7 @@ public class PolygonRoi extends Roi {
 			/* Scale according to aspect ratio! */
 			if(ic.isFitToParent()) {
 				ic.calculateAspectRatio();
-				for(int i = 0; i < xp2.length; i++) {
-					xp2[i] = (int)(xp2[i] * ic.aspectRatioX);
-					yp2[i] = (int)(yp2[i] * ic.aspectRatioY);
-				}
+				fitPolygon();
 			}
 			if(type == POLYLINE || type == FREELINE || type == ANGLE || (state == CONSTRUCTING && !(this instanceof RotatedRectRoi))) {
 				g.drawPolyline(xp2, yp2, nPoints);
@@ -447,6 +441,26 @@ public class PolygonRoi extends Roi {
 		// Overrides grow() in Roi class
 	}
 
+	/*
+	 * Chart view: the screen points (xp2, yp2) from the image coordinates as updatePolygon()
+	 * (screenXD), exactly where the stretched image draws them (see Roi.fitScreenXD())
+	 */
+	void fitPolygon() {
+
+		if(xpf != null) {
+			double xbase = getXBase(), ybase = getYBase();
+			for(int i = 0; i < nPoints; i++) {
+				xp2[i] = fitScreenXD(xpf[i] + xbase);
+				yp2[i] = fitScreenYD(ypf[i] + ybase);
+			}
+		} else {
+			for(int i = 0; i < nPoints; i++) {
+				xp2[i] = fitScreenXD(xp[i] + x);
+				yp2[i] = fitScreenYD(yp[i] + y);
+			}
+		}
+	}
+
 	protected void updatePolygon() {
 
 		int basex = 0, basey = 0;
@@ -490,8 +504,8 @@ public class PolygonRoi extends Roi {
 	public void mouseMoved(MouseEvent e) {
 
 		ic.calculateAspectRatio();
-		int sx = (int)(e.getX() / ic.aspectRatioX);
-		int sy = (int)(e.getY() / ic.aspectRatioY);
+		int sx = ic.toViewX(e.getX());
+		int sy = ic.toViewY(e.getY());
 		// int sx = e.getX();
 		// int sy = e.getY();
 		int flags = e.getModifiers();
@@ -1456,11 +1470,13 @@ public class PolygonRoi extends Roi {
 		int halfSize = size / 2;
 		int handle = -1;
 		int sx2, sy2;
+		boolean fit = ic != null && ic.isFitToParent();
+		/* Chart view: compared on the screen, where the handles are drawn (xp2, yp2): the same size in x and y */
+		int mx = fit ? (int)Math.round(sx * ic.aspectRatioX) : sx, my = fit ? (int)Math.round(sy * ic.aspectRatioY) : sy;
 		for(int i = 0; i < nPoints; i++) {
-			/* Also consider aspect ration for the handle selection! */
-			sx2 = ((int)(xp2[i] / ic.aspectRatioX)) - halfSize;
-			sy2 = ((int)(yp2[i] / ic.aspectRatioY)) - halfSize;
-			if(sx >= sx2 && sx <= sx2 + size && sy >= sy2 && sy <= sy2 + size) {
+			sx2 = xp2[i] - halfSize;
+			sy2 = yp2[i] - halfSize;
+			if(mx >= sx2 && mx <= sx2 + size && my >= sy2 && my <= sy2 + size) {
 				handle = i;
 				break;
 			}

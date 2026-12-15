@@ -155,7 +155,15 @@ public class OverlayLabels implements PlugIn, DialogListener {
 			if((showNames && !showNames2) || colorChanged || sizeChanged) {
 				showLabels = true;
 				Vector checkboxes = gd.getCheckboxes();
-				((org.eclipse.swt.widgets.Button)checkboxes.elementAt(0)).setSelection(true);
+				/*
+				 * On the UI thread: GenericDialog also calls this method from the thread of the
+				 * command (macro options, see GenericDialog.finalizeRecording())
+				 */
+				org.eclipse.swt.widgets.Button showLabelsBox = (org.eclipse.swt.widgets.Button)checkboxes.elementAt(0);
+				org.eclipse.swt.widgets.Display.getDefault().syncExec(() -> {
+					if(!showLabelsBox.isDisposed())
+						showLabelsBox.setSelection(true);
+				});
 			}
 			overlay.drawLabels(showLabels);
 			Analyzer.drawLabels(showLabels);
