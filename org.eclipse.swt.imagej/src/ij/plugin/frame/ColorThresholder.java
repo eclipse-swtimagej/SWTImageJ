@@ -128,7 +128,7 @@ public class ColorThresholder extends PlugInFrame
 			WindowManager.addWindow(ColorThresholder.this);
 			org.eclipse.swt.graphics.Font font = IJ.font10;
 			shell.setLayout(new org.eclipse.swt.layout.GridLayout(1, true));
-			labelh = new org.eclipse.swt.widgets.Label(shell, SWT.NONE);
+			labelh = new org.eclipse.swt.widgets.Label(shell, SWT.CENTER);
 			labelh.setText("Hue");
 			labelh.setLayoutData(new GridData(SWT.CENTER, SWT.CENTER, true, true, 1, 1));
 			labelf = new org.eclipse.swt.widgets.Label(shell, SWT.NONE);
@@ -156,7 +156,7 @@ public class ColorThresholder extends PlugInFrame
 			label2.setLayoutData(new GridData(SWT.CENTER, SWT.CENTER, true, true, 1, 1));
 			label2.setText("       ");
 			label2.setFont(font);
-			labels = new org.eclipse.swt.widgets.Label(shell, SWT.NONE);
+			labels = new org.eclipse.swt.widgets.Label(shell, SWT.CENTER);
 			labels.setLayoutData(new GridData(SWT.CENTER, SWT.CENTER, true, true, 1, 1));
 			labels.setText("Saturation");
 			splot = new BandPlot(shell);
@@ -183,7 +183,7 @@ public class ColorThresholder extends PlugInFrame
 			label4.setLayoutData(new GridData(SWT.CENTER, SWT.CENTER, true, true, 1, 1));
 			label4.setText("       ");
 			label4.setFont(font);
-			labelb = new org.eclipse.swt.widgets.Label(shell, SWT.NONE);
+			labelb = new org.eclipse.swt.widgets.Label(shell, SWT.CENTER);
 			labelb.setLayoutData(new GridData(SWT.CENTER, SWT.CENTER, true, true, 1, 1));
 			labelb.setText("Brightness");
 			bplot = new BandPlot(shell);
@@ -366,11 +366,15 @@ public class ColorThresholder extends PlugInFrame
 		layout.horizontalSpacing = 8;
 		layout.verticalSpacing = 2;
 		shell.setLayout(layout);
-		/* Titles centered over the plots, each with an empty cell in the second column */
-		labelh.setLayoutData(new GridData(SWT.CENTER, SWT.END, true, false));
+		/*
+		 * Titles centered over the plots (as wide as the plot, the text centered: it
+		 * stays centered when the color space changes the text), each with an empty
+		 * cell in the second column
+		 */
+		labelh.setLayoutData(new GridData(SWT.FILL, SWT.END, true, false));
 		labelf.setLayoutData(new GridData(SWT.LEFT, SWT.CENTER, false, false));
 		for (org.eclipse.swt.widgets.Label title : new org.eclipse.swt.widgets.Label[] { labels, labelb }) {
-			GridData data = new GridData(SWT.CENTER, SWT.END, true, false);
+			GridData data = new GridData(SWT.FILL, SWT.END, true, false);
 			data.verticalIndent = 6;
 			title.setLayoutData(data);
 			org.eclipse.swt.widgets.Label empty = new org.eclipse.swt.widgets.Label(shell, SWT.NONE);
