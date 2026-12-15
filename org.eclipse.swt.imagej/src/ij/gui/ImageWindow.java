@@ -396,7 +396,13 @@ public class ImageWindow implements MouseWheelListener {
 		 */
 		createMainComposite(imp, embeddedParent);
 		if(ic == null) {
-			ic = (this instanceof PlotWindow) ? new PlotCanvas(parentComposite, imp) : new ImageCanvas(parentComposite, imp);
+			if(this instanceof PlotWindow)
+				ic = new PlotCanvas(parentComposite, imp);
+			else if(this instanceof HistogramWindow)
+				/* Drawn as vector graphics at the window size (sharp, scalable) */
+				ic = new HistogramCanvas(parentComposite, imp);
+			else
+				ic = new ImageCanvas(parentComposite, imp);
 			newCanvas = true;
 		}
 		/*

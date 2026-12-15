@@ -721,35 +721,34 @@ public class ColorProcessor extends ImageProcessor {
 	/** Returns hue, saturation and brightness in 3 byte arrays. */
 	public void getHSB(byte[] H, byte[] S, byte[] B) {
 
-		int c, r, g, b;
-		float[] hsb = new float[3];
-		for(int i = 0; i < width * height; i++) {
-			c = pixels[i];
-			r = (c & 0xff0000) >> 16;
-			g = (c & 0xff00) >> 8;
-			b = c & 0xff;
-			hsb = Color.RGBtoHSB(r, g, b, hsb);
-			H[i] = (byte)((int)(hsb[0] * 255.0));
-			S[i] = (byte)((int)(hsb[1] * 255.0));
-			B[i] = (byte)((int)(hsb[2] * 255.0));
-		}
+		final int[] pixels = this.pixels;
+		/* The pixels are independent: in parallel blocks for large images (see forRange) */
+		forRange(width * height, (from, to) -> {
+			float[] hsb = new float[3];
+			for(int i = from; i < to; i++) {
+				int c = pixels[i];
+				Color.RGBtoHSB((c & 0xff0000) >> 16, (c & 0xff00) >> 8, c & 0xff, hsb);
+				H[i] = (byte)((int)(hsb[0] * 255.0));
+				S[i] = (byte)((int)(hsb[1] * 255.0));
+				B[i] = (byte)((int)(hsb[2] * 255.0));
+			}
+		});
 	}
 
 	/** Returns hue, saturation and brightness in 3 float arrays. */
 	public void getHSB(float[] H, float[] S, float[] B) {
 
-		int c, r, g, b;
-		float[] hsb = new float[3];
-		for(int i = 0; i < width * height; i++) {
-			c = pixels[i];
-			r = (c & 0xff0000) >> 16;
-			g = (c & 0xff00) >> 8;
-			b = c & 0xff;
-			hsb = Color.RGBtoHSB(r, g, b, hsb);
-			H[i] = hsb[0];
-			S[i] = hsb[1];
-			B[i] = hsb[2];
-		}
+		final int[] pixels = this.pixels;
+		forRange(width * height, (from, to) -> {
+			float[] hsb = new float[3];
+			for(int i = from; i < to; i++) {
+				int c = pixels[i];
+				Color.RGBtoHSB((c & 0xff0000) >> 16, (c & 0xff00) >> 8, c & 0xff, hsb);
+				H[i] = hsb[0];
+				S[i] = hsb[1];
+				B[i] = hsb[2];
+			}
+		});
 	}
 
 	/**
@@ -813,16 +812,15 @@ public class ColorProcessor extends ImageProcessor {
 	/** Returns the red, green and blue planes as 3 byte arrays. */
 	public void getRGB(byte[] R, byte[] G, byte[] B) {
 
-		int c, r, g, b;
-		for(int i = 0; i < width * height; i++) {
-			c = pixels[i];
-			r = (c & 0xff0000) >> 16;
-			g = (c & 0xff00) >> 8;
-			b = c & 0xff;
-			R[i] = (byte)r;
-			G[i] = (byte)g;
-			B[i] = (byte)b;
-		}
+		final int[] pixels = this.pixels;
+		forRange(width * height, (from, to) -> {
+			for(int i = from; i < to; i++) {
+				int c = pixels[i];
+				R[i] = (byte)(c >> 16);
+				G[i] = (byte)(c >> 8);
+				B[i] = (byte)c;
+			}
+		});
 	}
 
 	/**

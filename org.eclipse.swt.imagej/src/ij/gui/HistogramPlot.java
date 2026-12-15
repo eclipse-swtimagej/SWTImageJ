@@ -33,6 +33,8 @@ public class HistogramPlot extends ImagePlus {
 	static final int WIN_WIDTH = HIST_WIDTH + (int)(44 * SCALE);
 	static final int WIN_HEIGHT = HIST_HEIGHT + (int)(118 * SCALE);
 	static final int BAR_HEIGHT = (int)(SCALE * 12);
+	/* CHANNELS: the intensity with the red, green and blue histograms (the default for RGB images) */
+	static final int CHANNELS = 6;
 	static final int INTENSITY1 = 0, INTENSITY2 = 1, RGB = 2, RED = 3,
 			GREEN = 4, BLUE = 5;
 	static final Color frameColor = new Color(30, 60, 120);
@@ -79,7 +81,7 @@ public class HistogramPlot extends ImagePlus {
 		if(ip.isThreshold() && ip.getLutUpdateMode() == ImageProcessor.NO_LUT_UPDATE)
 			limitToThreshold = false; // ignore invisible thresholds
 		if(imp.isRGB() && rgbMode < INTENSITY1)
-			rgbMode = INTENSITY1;
+			rgbMode = CHANNELS;
 		if(rgbMode == RED || rgbMode == GREEN || rgbMode == BLUE) {
 			int channel = rgbMode - 2;
 			ColorProcessor cp = (ColorProcessor)imp.getProcessor();
@@ -118,7 +120,7 @@ public class HistogramPlot extends ImagePlus {
 	public void draw(ImagePlus imp, ImageStatistics stats) {
 
 		if(imp.isRGB() && rgbMode < INTENSITY1)
-			rgbMode = INTENSITY1;
+			rgbMode = CHANNELS;
 		stackHistogram = stats.stackStatistics;
 		this.stats = stats;
 		this.yMax = stats.histYMax;
@@ -380,6 +382,9 @@ public class HistogramPlot extends ImagePlus {
 					break;
 				case BLUE:
 					ip.drawString("Blue", x, y);
+					break;
+				case CHANNELS:
+					ip.drawString("Intensity, R, G, B", x, y);
 					break;
 			}
 			ip.setJustification(ImageProcessor.LEFT_JUSTIFY);

@@ -1,9 +1,7 @@
 package ij.plugin.frame;
 
-import java.awt.Choice;
 import java.awt.Color;
 import java.awt.Dimension;
-import java.awt.Graphics;
 import java.awt.Rectangle;
 import java.awt.event.FocusEvent;
 import java.awt.event.MouseEvent;
@@ -69,7 +67,6 @@ import ij.process.ByteProcessor;
 import ij.process.ColorProcessor;
 import ij.process.ColorSpaceConverter;
 import ij.process.ImageProcessor;
-import ij.process.ImageStatistics;
 
 /** Selects pixels according to hsb or rgb components. */
 public class ColorThresholder extends PlugInFrame
@@ -213,10 +210,12 @@ public class ColorThresholder extends PlugInFrame
 			label6.setText("       ");
 			label6.setFont(font);
 			org.eclipse.swt.widgets.Composite panel = new org.eclipse.swt.widgets.Composite(shell, SWT.NONE);
-			panel.setLayout(new org.eclipse.swt.layout.GridLayout(2, true));
+			panel.setLayout(new org.eclipse.swt.layout.GridLayout(2, false));
+			/* The labels, the combo boxes right of them (left aligned, all as wide as the rest of the row) */
+			panel.setLayoutData(new GridData(SWT.FILL, SWT.CENTER, true, false, 1, 1));
 			org.eclipse.swt.widgets.Label theLabel = new org.eclipse.swt.widgets.Label(panel, SWT.NONE);
-			theLabel.setText("Thresholding method:");
-			theLabel.setLayoutData(new GridData(SWT.FILL, SWT.FILL, true, true, 1, 1));
+			theLabel.setText("Thresholding method");
+			theLabel.setLayoutData(new GridData(SWT.LEFT, SWT.CENTER, false, false, 1, 1));
 			methodChoice = new org.eclipse.swt.widgets.Combo(panel, SWT.DROP_DOWN | SWT.READ_ONLY);
 			int selIndex = 0;
 			for (int i = 0; i < methodNames.length; i++) {
@@ -226,10 +225,11 @@ public class ColorThresholder extends PlugInFrame
 				}
 			}
 			methodChoice.select(selIndex);
+			methodChoice.setLayoutData(new GridData(SWT.FILL, SWT.CENTER, true, false, 1, 1));
 			methodChoice.addSelectionListener(ColorThresholder.this);
 			theLabel = new org.eclipse.swt.widgets.Label(panel, SWT.NONE);
-			theLabel.setLayoutData(new GridData(SWT.FILL, SWT.FILL, true, true, 1, 1));
-			theLabel.setText("Threshold color:");
+			theLabel.setLayoutData(new GridData(SWT.LEFT, SWT.CENTER, false, false, 1, 1));
+			theLabel.setText("Threshold color");
 			modeChoice = new org.eclipse.swt.widgets.Combo(panel, SWT.DROP_DOWN | SWT.READ_ONLY);
 			for (int i = 0; i < modes.length; i++) {
 				modeChoice.add(modes[i]);
@@ -238,15 +238,17 @@ public class ColorThresholder extends PlugInFrame
 				}
 			}
 			modeChoice.select(mode);
+			modeChoice.setLayoutData(new GridData(SWT.FILL, SWT.CENTER, true, false, 1, 1));
 			modeChoice.addSelectionListener(ColorThresholder.this);
 			theLabel = new org.eclipse.swt.widgets.Label(panel, SWT.NONE);
-			theLabel.setLayoutData(new GridData(SWT.FILL, SWT.FILL, true, true, 1, 1));
-			theLabel.setText("Color space:");
+			theLabel.setLayoutData(new GridData(SWT.LEFT, SWT.CENTER, false, false, 1, 1));
+			theLabel.setText("Color space");
 			colorSpaceChoice = new org.eclipse.swt.widgets.Combo(panel, SWT.DROP_DOWN | SWT.READ_ONLY);
 			for (int i = 0; i < colorSpaces.length; i++) {
 				colorSpaceChoice.add(colorSpaces[i]);
 			}
 			colorSpaceChoice.select(HSB);
+			colorSpaceChoice.setLayoutData(new GridData(SWT.FILL, SWT.CENTER, true, false, 1, 1));
 			colorSpaceChoice.addSelectionListener(ColorThresholder.this);
 			panelt = new org.eclipse.swt.widgets.Composite(shell, SWT.NONE);
 			panelt.setLayout(new org.eclipse.swt.layout.GridLayout(1, true));
@@ -288,6 +290,7 @@ public class ColorThresholder extends PlugInFrame
 			helpB.setLayoutData(new GridData(SWT.FILL, SWT.FILL, true, true, 1, 1));
 			helpB.setText("Help");
 			helpB.addSelectionListener(ColorThresholder.this);
+			compactLayout();
 			shell.addKeyListener(ij); // ImageJ handles keyboard shortcuts
 			shell.layout();
 			shell.pack();
@@ -350,6 +353,76 @@ public class ColorThresholder extends PlugInFrame
 		notify();
 	}
 
+	/*
+	 * Compact as in ImageJ: two columns, the plots with the Pass check boxes on the
+	 * right, the slider values right of the sliders, the panels below over both
+	 * columns.
+	 */
+	private void compactLayout() {
+
+		org.eclipse.swt.layout.GridLayout layout = new org.eclipse.swt.layout.GridLayout(2, false);
+		layout.marginWidth = 8;
+		layout.marginHeight = 6;
+		layout.horizontalSpacing = 8;
+		layout.verticalSpacing = 2;
+		shell.setLayout(layout);
+		/* Titles centered over the plots, each with an empty cell in the second column */
+		labelh.setLayoutData(new GridData(SWT.CENTER, SWT.END, true, false));
+		labelf.setLayoutData(new GridData(SWT.LEFT, SWT.CENTER, false, false));
+		for (org.eclipse.swt.widgets.Label title : new org.eclipse.swt.widgets.Label[] { labels, labelb }) {
+			GridData data = new GridData(SWT.CENTER, SWT.END, true, false);
+			data.verticalIndent = 6;
+			title.setLayoutData(data);
+			org.eclipse.swt.widgets.Label empty = new org.eclipse.swt.widgets.Label(shell, SWT.NONE);
+			empty.setLayoutData(new GridData(SWT.LEFT, SWT.CENTER, false, false));
+			empty.moveBelow(title);
+		}
+		for (org.eclipse.swt.widgets.Button pass : new org.eclipse.swt.widgets.Button[] { bandPassH, bandPassS, bandPassB })
+			pass.setLayoutData(new GridData(SWT.LEFT, SWT.CENTER, false, false));
+		for (org.eclipse.swt.widgets.Slider slider : new org.eclipse.swt.widgets.Slider[] { minSlider, maxSlider, minSlider2,
+				maxSlider2, minSlider3, maxSlider3 })
+			slider.setLayoutData(new GridData(SWT.FILL, SWT.CENTER, true, false));
+		/* The values: as wide as "255" */
+		org.eclipse.swt.widgets.Label[] values = { label1, label2, label3, label4, label5, label6 };
+		String text = values[0].getText();
+		values[0].setText("2550");
+		int valueWidth = values[0].computeSize(SWT.DEFAULT, SWT.DEFAULT).x;
+		values[0].setText(text);
+		for (org.eclipse.swt.widgets.Label value : values) {
+			GridData data = new GridData(SWT.LEFT, SWT.CENTER, false, false);
+			data.widthHint = valueWidth;
+			value.setLayoutData(data);
+		}
+		/* The method, color space and button panels below, over both columns */
+		for (org.eclipse.swt.widgets.Control child : shell.getChildren()) {
+			if (child.getClass() != org.eclipse.swt.widgets.Composite.class)
+				continue;
+			GridData data = new GridData(SWT.FILL, SWT.CENTER, true, false, 2, 1);
+			data.verticalIndent = 4;
+			child.setLayoutData(data);
+		}
+		darkBackground.setLayoutData(new GridData(SWT.LEFT, SWT.CENTER, true, false));
+		/* The combo boxes left aligned before their labels, all as wide as the widest */
+		org.eclipse.swt.widgets.Combo[] combos = { methodChoice, modeChoice, colorSpaceChoice };
+		int comboWidth = 0;
+		for (org.eclipse.swt.widgets.Combo combo : combos)
+			comboWidth = Math.max(comboWidth, combo.computeSize(SWT.DEFAULT, SWT.DEFAULT).x);
+		for (org.eclipse.swt.widgets.Combo combo : combos) {
+			GridData data = new GridData(SWT.LEFT, SWT.CENTER, false, false);
+			data.widthHint = comboWidth;
+			combo.setLayoutData(data);
+			/* Before its label (created before the combo box) in the grid */
+			org.eclipse.swt.widgets.Control[] siblings = combo.getParent().getChildren();
+			for (int i = 1; i < siblings.length; i++) {
+				if (siblings[i] == combo) {
+					combo.moveAbove(siblings[i - 1]);
+					siblings[i - 1].setLayoutData(new GridData(SWT.LEFT, SWT.CENTER, true, false));
+					break;
+				}
+			}
+		}
+	}
+
 	public synchronized void itemStateChanged(SelectionEvent e) {
 
 		if (IJ.debugMode)
@@ -363,7 +436,7 @@ public class ColorThresholder extends PlugInFrame
 		} else if (source == modeChoice) {
 			mode = modeChoice.getSelectionIndex();
 		} else if (source == colorSpaceChoice) {
-			colorSpace = ((Choice) source).getSelectedIndex();
+			colorSpace = colorSpaceChoice.getSelectionIndex();
 			flag = true;
 			// originalB.setEnabled(false);
 			filteredB.setEnabled(false);
@@ -398,7 +471,8 @@ public class ColorThresholder extends PlugInFrame
 
 		if (e.widget instanceof org.eclipse.swt.widgets.Slider) {
 			adjustmentValueChanged(e);
-		} else if (e.widget instanceof org.eclipse.swt.widgets.Combo) {
+		} else if (e.widget instanceof org.eclipse.swt.widgets.Combo || e.widget == darkBackground) {
+			/* The dark background check box: a new automatic threshold (as the AWT check box) */
 			itemStateChanged(e);
 		} else {
 			actionPerformed(e);
@@ -972,99 +1046,25 @@ public class ColorThresholder extends PlugInFrame
 		if (fillMaskIP == null)
 			return;
 		byte[] fillMask = (byte[]) fillMaskIP.getPixels();
-		byte fill = (byte) 255;
-		byte keep = (byte) 0;
-		if (bandPassH.getSelection() && bandPassS.getSelection() && bandPassB.getSelection()) { // PPP All pass
-			for (int j = 0; j < numPixels; j++) {
-				int hue = hSource[j] & 0xff;
-				int sat = sSource[j] & 0xff;
-				int bri = bSource[j] & 0xff;
-				if (((hue < minHue) || (hue > maxHue)) || ((sat < minSat) || (sat > maxSat))
-						|| ((bri < minBri) || (bri > maxBri)))
-					fillMask[j] = keep;
-				else
-					fillMask[j] = fill;
+		/*
+		 * A pixel is filled when every channel passes: inside the range for a pass
+		 * filter, outside for a stop filter (the same as the 8 former cases). The
+		 * pixels are independent: in parallel blocks for large images.
+		 */
+		final boolean passH = bandPassH.getSelection(), passS = bandPassS.getSelection(),
+				passB = bandPassB.getSelection();
+		final double minH = minHue, maxH = maxHue, minS = minSat, maxS = maxSat, minB = minBri, maxB = maxBri;
+		final byte[] hSrc = hSource, sSrc = sSource, bSrc = bSource;
+		ImageProcessor.forRange(numPixels, (from, to) -> {
+			for (int j = from; j < to; j++) {
+				int hue = hSrc[j] & 0xff;
+				int sat = sSrc[j] & 0xff;
+				int bri = bSrc[j] & 0xff;
+				boolean on = ((hue >= minH && hue <= maxH) == passH) && ((sat >= minS && sat <= maxS) == passS)
+						&& ((bri >= minB && bri <= maxB) == passB);
+				fillMask[j] = on ? (byte) 255 : 0;
 			}
-		} else if (!bandPassH.getSelection() && !bandPassS.getSelection() && !bandPassB.getSelection()) { // SSS
-																											// All
-																											// stop
-			for (int j = 0; j < numPixels; j++) {
-				int hue = hSource[j] & 0xff;
-				int sat = sSource[j] & 0xff;
-				int bri = bSource[j] & 0xff;
-				if (((hue >= minHue) && (hue <= maxHue)) || ((sat >= minSat) && (sat <= maxSat))
-						|| ((bri >= minBri) && (bri <= maxBri)))
-					fillMask[j] = keep;
-				else
-					fillMask[j] = fill;
-			}
-		} else if (bandPassH.getSelection() && bandPassS.getSelection() && !bandPassB.getSelection()) { // PPS
-			for (int j = 0; j < numPixels; j++) {
-				int hue = hSource[j] & 0xff;
-				int sat = sSource[j] & 0xff;
-				int bri = bSource[j] & 0xff;
-				if (((hue < minHue) || (hue > maxHue)) || ((sat < minSat) || (sat > maxSat))
-						|| ((bri >= minBri) && (bri <= maxBri)))
-					fillMask[j] = keep;
-				else
-					fillMask[j] = fill;
-			}
-		} else if (!bandPassH.getSelection() && !bandPassS.getSelection() && bandPassB.getSelection()) { // SSP
-			for (int j = 0; j < numPixels; j++) {
-				int hue = hSource[j] & 0xff;
-				int sat = sSource[j] & 0xff;
-				int bri = bSource[j] & 0xff;
-				if (((hue >= minHue) && (hue <= maxHue)) || ((sat >= minSat) && (sat <= maxSat))
-						|| ((bri < minBri) || (bri > maxBri)))
-					fillMask[j] = keep;
-				else
-					fillMask[j] = fill;
-			}
-		} else if (bandPassH.getSelection() && !bandPassS.getSelection() && !bandPassB.getSelection()) { // PSS
-			for (int j = 0; j < numPixels; j++) {
-				int hue = hSource[j] & 0xff;
-				int sat = sSource[j] & 0xff;
-				int bri = bSource[j] & 0xff;
-				if (((hue < minHue) || (hue > maxHue)) || ((sat >= minSat) && (sat <= maxSat))
-						|| ((bri >= minBri) && (bri <= maxBri)))
-					fillMask[j] = keep;
-				else
-					fillMask[j] = fill;
-			}
-		} else if (!bandPassH.getSelection() && bandPassS.getSelection() && bandPassB.getSelection()) { // SPP
-			for (int j = 0; j < numPixels; j++) {
-				int hue = hSource[j] & 0xff;
-				int sat = sSource[j] & 0xff;
-				int bri = bSource[j] & 0xff;
-				if (((hue >= minHue) && (hue <= maxHue)) || ((sat < minSat) || (sat > maxSat))
-						|| ((bri < minBri) || (bri > maxBri)))
-					fillMask[j] = keep;
-				else
-					fillMask[j] = fill;
-			}
-		} else if (!bandPassH.getSelection() && bandPassS.getSelection() && !bandPassB.getSelection()) { // SPS
-			for (int j = 0; j < numPixels; j++) {
-				int hue = hSource[j] & 0xff;
-				int sat = sSource[j] & 0xff;
-				int bri = bSource[j] & 0xff;
-				if (((hue >= minHue) && (hue <= maxHue)) || ((sat < minSat) || (sat > maxSat))
-						|| ((bri >= minBri) && (bri <= maxBri)))
-					fillMask[j] = keep;
-				else
-					fillMask[j] = fill;
-			}
-		} else if (bandPassH.getSelection() && !bandPassS.getSelection() && bandPassB.getSelection()) { // PSP
-			for (int j = 0; j < numPixels; j++) {
-				int hue = hSource[j] & 0xff;
-				int sat = sSource[j] & 0xff;
-				int bri = bSource[j] & 0xff;
-				if (((hue < minHue) || (hue > maxHue)) || ((sat >= minSat) && (sat <= maxSat))
-						|| ((bri < minBri) || (bri > maxBri)))
-					fillMask[j] = keep;
-				else
-					fillMask[j] = fill;
-			}
-		}
+		});
 		ImageProcessor ip = imp.getProcessor();
 		if (ip == null)
 			return;
@@ -1072,15 +1072,25 @@ public class ColorThresholder extends PlugInFrame
 			int[] pixels = (int[]) ip.getPixels();
 			int fcolor = Prefs.blackBackground ? 0xffffffff : 0xff000000;
 			int bcolor = Prefs.blackBackground ? 0xff000000 : 0xffffffff;
-			for (int i = 0; i < numPixels; i++) {
-				if (fillMask[i] != 0)
-					pixels[i] = fcolor;
-				else
-					pixels[i] = bcolor;
-			}
+			ImageProcessor.forRange(numPixels, (from, to) -> {
+				for (int i = from; i < to; i++)
+					pixels[i] = fillMask[i] != 0 ? fcolor : bcolor;
+			});
 		} else {
-			ip.setColor(thresholdColor());
-			ip.fill(fillMaskIP);
+			java.awt.Rectangle r = ip.getRoi();
+			if (r.width == width && r.height == height && ip.getPixels() instanceof int[]) {
+				/* Whole image: fill the masked pixels in parallel */
+				int[] pixels = (int[]) ip.getPixels();
+				int color = 0xff000000 | (thresholdColor().getRGB() & 0xffffff);
+				ImageProcessor.forRange(numPixels, (from, to) -> {
+					for (int i = from; i < to; i++)
+						if (fillMask[i] != 0)
+							pixels[i] = color;
+				});
+			} else {
+				ip.setColor(thresholdColor());
+				ip.fill(fillMaskIP);
+			}
 		}
 	}
 
@@ -1135,8 +1145,7 @@ public class ColorThresholder extends PlugInFrame
 		if (originalImage.getBitDepth() == 24) {
 			int[] restore = (int[]) originalImage.getProcessor().getPixels();
 			int[] pixels = (int[]) ip.getPixels();
-			for (int i = 0; i < numPixels; i++)
-				pixels[i] = restore[i];
+			System.arraycopy(restore, 0, pixels, 0, Math.min(numPixels, Math.min(restore.length, pixels.length)));
 		}
 	}
 
@@ -1159,19 +1168,6 @@ public class ColorThresholder extends PlugInFrame
 
 		// super.close();
 		e.doit = false;
-		/*
-		 * We finally dispose the image os instances for all plots which are created in
-		 * the paintContol method.
-		 */
-		if (plot.os != null && !plot.os.isDisposed()) {
-			plot.os.dispose();
-		}
-		if (splot.os != null && !splot.os.isDisposed()) {
-			splot.os.dispose();
-		}
-		if (bplot.os != null && !bplot.os.isDisposed()) {
-			bplot.os.dispose();
-		}
 		instance = null;
 		done = true;
 		Prefs.set("cthresholder.dark", darkBackground.getSelection());
@@ -1184,17 +1180,20 @@ public class ColorThresholder extends PlugInFrame
 	/** Returns Lab in 3 byte arrays. */
 	public static void getLab(ImageProcessor ip, byte[] L, byte[] a, byte[] b) {
 
-		ColorSpaceConverter converter = new ColorSpaceConverter();
 		int[] pixels = (int[]) ip.getPixels();
-		for (int i = 0; i < pixels.length; i++) {
-			double[] values = converter.RGBtoLAB(pixels[i]);
-			int L1 = (int) (values[0] * 2.55);
-			int a1 = (int) (Math.floor((1.0625 * values[1] + 128) + 0.5));
-			int b1 = (int) (Math.floor((1.0625 * values[2] + 128) + 0.5));
-			L[i] = (byte) ((int) (L1 < 0 ? 0 : (L1 > 255 ? 255 : L1)) & 0xff);
-			a[i] = (byte) ((int) (a1 < 0 ? 0 : (a1 > 255 ? 255 : a1)) & 0xff);
-			b[i] = (byte) ((int) (b1 < 0 ? 0 : (b1 > 255 ? 255 : b1)) & 0xff);
-		}
+		/* The pixels are independent: in parallel blocks, one converter per block */
+		ImageProcessor.forRange(pixels.length, (from, to) -> {
+			ColorSpaceConverter converter = new ColorSpaceConverter();
+			for (int i = from; i < to; i++) {
+				double[] values = converter.RGBtoLAB(pixels[i]);
+				int L1 = (int) (values[0] * 2.55);
+				int a1 = (int) (Math.floor((1.0625 * values[1] + 128) + 0.5));
+				int b1 = (int) (Math.floor((1.0625 * values[2] + 128) + 0.5));
+				L[i] = (byte) ((int) (L1 < 0 ? 0 : (L1 > 255 ? 255 : L1)) & 0xff);
+				a[i] = (byte) ((int) (a1 < 0 ? 0 : (a1 > 255 ? 255 : a1)) & 0xff);
+				b[i] = (byte) ((int) (b1 < 0 ? 0 : (b1 > 255 ? 255 : b1)) & 0xff);
+			}
+		});
 	}
 
 	public void getYUV(ImageProcessor ip, byte[] Y, byte[] U, byte[] V) {
@@ -1209,27 +1208,21 @@ public class ColorThresholder extends PlugInFrame
 		// Y = R * .299 + G * .587 + B * .114;
 		// U = R * -.169 + G * -.332 + B * .500 + 128.;
 		// V = R * .500 + G * -.419 + B * -.0813 + 128.;
-		int c, x, y, i = 0, r, g, b;
-		double yf;
-		int width = ip.getWidth();
-		int height = ip.getHeight();
-		for (y = 0; y < height; y++) {
-			for (x = 0; x < width; x++) {
-				c = ip.getPixel(x, y);
-				r = ((c & 0xff0000) >> 16);// R
-				g = ((c & 0x00ff00) >> 8);// G
-				b = (c & 0x0000ff); // B
+		int[] pixels = (int[]) ip.getPixels();
+		/* The pixels are independent: in parallel blocks for large images */
+		ImageProcessor.forRange(pixels.length, (from, to) -> {
+			for (int i = from; i < to; i++) {
+				int c = pixels[i];
+				int r = (c & 0xff0000) >> 16;
+				int g = (c & 0x00ff00) >> 8;
+				int b = c & 0x0000ff;
 				// Kai's plugin
-				yf = (0.299 * r + 0.587 * g + 0.114 * b);
+				double yf = (0.299 * r + 0.587 * g + 0.114 * b);
 				Y[i] = (byte) ((int) Math.floor(yf + 0.5));
 				U[i] = (byte) (128 + (int) Math.floor((0.493 * (b - yf)) + 0.5));
 				V[i] = (byte) (128 + (int) Math.floor((0.877 * (r - yf)) + 0.5));
-				// Y[i] = (byte) (Math.floor( 0.299 * r + 0.587 * g + 0.114 * b)+.5);
-				// U[i] = (byte) (Math.floor(-0.169 * r - 0.332 * g + 0.500 * b + 128.0)+.5);
-				// V[i] = (byte) (Math.floor( 0.500 * r - 0.419 * g - 0.0813 * b + 128.0)+.5);
-				i++;
 			}
-		}
+		});
 	}
 
 	/**
@@ -1293,6 +1286,30 @@ public class ColorThresholder extends PlugInFrame
 		}
 	}
 
+	/** The 256 bin histogram of 8-bit pixels, counted in parallel blocks for large images. */
+	static int[] histogram256(byte[] pixels) {
+
+		int n = pixels.length;
+		if (n < ImageProcessor.PARALLEL_PIXELS) {
+			int[] hist = new int[256];
+			for (int i = 0; i < n; i++)
+				hist[pixels[i] & 0xff]++;
+			return hist;
+		}
+		int block = 1 << 16;
+		return java.util.stream.IntStream.range(0, (n + block - 1) / block).parallel().mapToObj(b -> {
+			int[] hist = new int[256];
+			for (int i = b * block, end = Math.min(n, i + block); i < end; i++)
+				hist[pixels[i] & 0xff]++;
+			return hist;
+		}).reduce(new int[256], (x, y) -> {
+			int[] sum = new int[256];
+			for (int i = 0; i < 256; i++)
+				sum[i] = x[i] + y[i];
+			return sum;
+		});
+	}
+
 	class BandPlot extends org.eclipse.swt.widgets.Canvas
 			implements PaintListener, Measurements, org.eclipse.swt.events.MouseListener {
 
@@ -1302,19 +1319,20 @@ public class ColorThresholder extends PlugInFrame
 		int[] histogram;
 		org.eclipse.swt.graphics.Color[] hColors;
 		int hmax;
-		org.eclipse.swt.graphics.Image os;
-		Graphics osg;
-		private GC gcos;
+		org.eclipse.swt.graphics.Color gray = new org.eclipse.swt.graphics.Color(140, 152, 144);
 		org.eclipse.swt.graphics.Color black = new org.eclipse.swt.graphics.Color(0, 0, 0);
 		org.eclipse.swt.graphics.Color white = new org.eclipse.swt.graphics.Color(255, 255, 255);
 
 		public BandPlot(Shell shell) {
 
 			super(shell, SWT.DOUBLE_BUFFERED);
-			setLayoutData(new GridData(SWT.FILL, SWT.FILL, true, true, 1, 1));
+			/* Fills the width of the panel; at least the classic 256 x 64 */
+			GridData gd = new GridData(SWT.FILL, SWT.FILL, true, true, 1, 1);
+			gd.widthHint = WIDTH + 2;
+			gd.heightHint = HEIGHT + 1;
+			setLayoutData(gd);
 			addMouseListener(this);
 			addPaintListener(this);
-			setSize(WIDTH + 1, HEIGHT + 1);
 		}
 
 		/**
@@ -1329,16 +1347,14 @@ public class ColorThresholder extends PlugInFrame
 		void setHistogram(ImagePlus imp, int j) {
 
 			ImageProcessor ip = imp.getProcessor();
-			ImageStatistics stats = ImageStatistics.getStatistics(ip, AREA + MODE, null);
+			histogram = histogram256((byte[]) ip.getPixels());
 			int maxCount2 = 0;
-			histogram = stats.histogram;
-			for (int i = 0; i < stats.nBins; i++)
+			for (int i = 0; i < 256; i++)
 				if ((histogram[i] > maxCount2))
 					maxCount2 = histogram[i];
 			// if ((histogram[i] > maxCount2) && (i != stats.mode)) maxCount2 =
 			// histogram[i];
 			hmax = (int) (maxCount2 * 1.15);// GL was 1.5
-			os = null;
 			ColorModel cm = ip.getColorModel();
 			if (!(cm instanceof IndexColorModel))
 				return;
@@ -1428,41 +1444,36 @@ public class ColorThresholder extends PlugInFrame
 			// gc.dispose();
 		}
 
+		/**
+		 * Paints the histogram scaled to the size of the canvas: bin i covers the x
+		 * range 1 + i * w / 256 ... 1 + (i + 1) * w / 256 of the inner width w.
+		 */
 		public void paint(GC gc) {
 
-			int hHist = 0;
-			if (histogram != null) {
-				if (os == null) {
-					// os = createImage(WIDTH, HEIGHT);
-					os = new org.eclipse.swt.graphics.Image(Display.getDefault(), WIDTH, HEIGHT);
-					gcos = new GC(os);
-					// osg = os.getGraphics();
-					// osg.setColor(Color.white);
-					// gcos.setForeground(new Color(140, 152, 144));
-					gcos.setForeground(new org.eclipse.swt.graphics.Color(140, 152, 144));
-					gcos.fillRectangle(0, 0, WIDTH, HEIGHT);
-					for (int i = 0; i < WIDTH; i++) {
-						if (hColors != null)
-							gcos.setForeground(hColors[i]);
-						hHist = HEIGHT - ((int) (HEIGHT * histogram[i]) / hmax) - 6;
-						gcos.drawLine(i, HEIGHT, i, hHist);
-						gcos.setForeground(black);
-						gcos.drawLine(i, hHist, i, hHist);
-					}
-					// osg.dispose();
+			org.eclipse.swt.graphics.Rectangle area = getClientArea();
+			int w = Math.max(area.width - 2, 1);
+			int h = Math.max(area.height, 8);
+			int base = h - 6;
+			/* The gray-green background of ImageJ */
+			gc.setBackground(gray);
+			gc.fillRectangle(1, 1, w, h - 1);
+			if (histogram != null && hmax > 0) {
+				for (int i = 0; i < 256; i++) {
+					int x0 = 1 + i * w / 256;
+					int bw = Math.max(1, 1 + (i + 1) * w / 256 - x0);
+					int top = h - (int) ((long) h * histogram[i] / hmax) - 6;
+					gc.setBackground(hColors != null ? hColors[i] : gray);
+					gc.fillRectangle(x0, top, bw, h - top);
+					gc.setForeground(black);
+					gc.drawLine(x0, top, x0 + bw - 1, top);
 				}
-				if (os != null) {
-					gc.drawImage(os, 1, 1);
-					gcos.dispose();
-				}
-			} else {
-				gc.setForeground(white);
-				gc.fillRectangle(0, 0, WIDTH, HEIGHT);
 			}
 			gc.setForeground(black);
-			gc.drawLine(0, HEIGHT - 6, 256, HEIGHT - 6);
-			gc.drawRectangle(0, 0, WIDTH, HEIGHT);
-			gc.drawRectangle((int) minHue, 1, (int) (maxHue - minHue), HEIGHT - 7);
+			gc.drawLine(0, base, w + 1, base);
+			gc.drawRectangle(0, 0, w + 1, h - 1);
+			int x0 = 1 + (int) minHue * w / 256;
+			int x1 = 1 + ((int) maxHue + 1) * w / 256 - 1;
+			gc.drawRectangle(x0, 1, Math.max(0, x1 - x0), h - 7);
 		}
 
 		public void mousePressed(MouseEvent e) {
