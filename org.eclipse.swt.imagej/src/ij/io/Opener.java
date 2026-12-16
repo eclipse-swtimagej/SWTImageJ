@@ -90,6 +90,110 @@ public class Opener {
 
 	}
 
+	/*
+	 * Whole-slide images and tiled TIFFs, which the TIFF reader of ImageJ cannot open: the slide
+	 * reader plugin (e.g. the Zarr/pyramid plugin) opens them, with a pyramid view.
+	 */
+	private static final String SLIDE_READER = "tiffswt.Tiff_Pyramid_Reader";
+
+	/** Aperio SVS, Hamamatsu NDPI, a BigTIFF or a TIFF whose first image is tiled (ImageJ reads neither). */
+	public static boolean isSlide(String path) {
+
+		String lower = path.toLowerCase(Locale.ROOT);
+		if (lower.endsWith(".svs") || lower.endsWith(".ndpi"))
+			return true;
+		if (!(lower.endsWith(".tif") || lower.endsWith(".tiff") || lower.endsWith(".btf") || lower.endsWith(".tf8")))
+			return false;
+		return isTiledTiff(path);
+	}
+
+	/* A BigTIFF, or the first image of a TIFF has tiles (tag TileWidth) */
+	private static boolean isTiledTiff(String path) {
+
+		try (java.io.RandomAccessFile f = new java.io.RandomAccessFile(path, "r")) {
+			byte[] h = new byte[16];
+			if (f.read(h) < 16)
+				return false;
+			boolean little = h[0] == 'I' && h[1] == 'I';
+			if (!little && !(h[0] == 'M' && h[1] == 'M'))
+				return false;
+			java.nio.ByteBuffer b = java.nio.ByteBuffer.wrap(h).order(little ? java.nio.ByteOrder.LITTLE_ENDIAN : java.nio.ByteOrder.BIG_ENDIAN);
+			int magic = b.getShort(2) & 0xffff;
+			boolean big = magic == 43;
+			if (big)
+				return true;
+			if (magic != 42)
+				return false;
+			long ifd = big ? b.getLong(8) : b.getInt(4) & 0xffffffffL;
+			if (ifd <= 0 || ifd >= f.length())
+				return false;
+			int countSize = big ? 8 : 2, entrySize = big ? 20 : 12;
+			byte[] c = new byte[countSize];
+			f.seek(ifd);
+			f.readFully(c);
+			java.nio.ByteBuffer cb = java.nio.ByteBuffer.wrap(c).order(b.order());
+			long n = big ? cb.getLong(0) : cb.getShort(0) & 0xffff;
+			if (n <= 0 || n > 10000)
+				return false;
+			byte[] e = new byte[(int)(n * entrySize)];
+			f.readFully(e);
+			java.nio.ByteBuffer eb = java.nio.ByteBuffer.wrap(e).order(b.order());
+			for (int i = 0; i < n; i++)
+				if ((eb.getShort(i * entrySize) & 0xffff) == 322)
+					return true;
+			return false;
+		} catch (Exception e) {
+			return false;
+		}
+	}
+
+	/*
+	 * With the slide reader: slides and tiled TIFFs; OME-TIFF only without Bio-Formats (the
+	 * slide reader reads the first plane, Bio-Formats all channels and planes)
+	 */
+	private static boolean useSlideReader(String path) {
+
+		if (!isSlide(path))
+			return false;
+		if (bioformats && path.toLowerCase(Locale.ROOT).contains(".ome.tif"))
+			return false;
+		return slideReaderInstalled();
+	}
+
+	private static boolean slideReaderInstalled() {
+
+		try {
+			IJ.getClassLoader().loadClass(SLIDE_READER);
+			return true;
+		} catch (Throwable e) {
+			return false;
+		}
+	}
+
+	/* File > Open, drag and drop: the dialog of the slide reader (in a macro: the suggested level, pyramid view) */
+	private void openSlide(String path) {
+
+		if (IJ.macroRunning()) {
+			ImagePlus imp = openSlideImage(path);
+			if (imp != null)
+				imp.show();
+			else
+				error = true;
+		} else
+			IJ.runPlugIn(SLIDE_READER, path);
+	}
+
+	/* The slide as an image (not shown), or null */
+	private static ImagePlus openSlideImage(String path) {
+
+		try {
+			Class<?> c = IJ.getClassLoader().loadClass(SLIDE_READER);
+			return (ImagePlus) c.getMethod("openImage", String.class).invoke(null, path);
+		} catch (Throwable e) {
+			return null;
+		}
+	}
+
 	/**
 	 * Displays a file open dialog box and then opens the tiff, dicom, fits, pgm,
 	 * jpeg, bmp, gif, lut, roi, or text file selected by the user. Displays an
@@ -135,6 +239,11 @@ public class Opener {
 			return;
 		}
 		path = makeFullPath(path);
+		/* Whole-slide images (SVS, NDPI) and tiled TIFFs: with the slide reader plugin, if installed */
+		if (!isURL && useSlideReader(path)) {
+			openSlide(path);
+			return;
+		}
 		if (!silentMode)
 			IJ.showStatus("Opening: " + path);
 		long start = System.currentTimeMillis();
@@ -386,6 +495,12 @@ public class Opener {
 		this.fileType = getFileType(path);
 		if (IJ.debugMode)
 			IJ.log("openImage: \"" + types[this.fileType] + "\", " + path);
+		/* Slides, tiled TIFF and BigTIFF (unknown to getFileType()): the slide reader */
+		if ((this.fileType == TIFF || this.fileType == UNKNOWN) && useSlideReader(path)) {
+			imp = openSlideImage(path);
+			if (imp != null)
+				return imp;
+		}
 		switch (this.fileType) {
 		case TIFF:
 			imp = openTiff(directory, name);

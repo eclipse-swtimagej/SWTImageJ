@@ -149,6 +149,7 @@ public class ImageCanvas extends Canvas implements MouseListener, MouseWheelList
 	protected Rectangle srcRect;
 	protected int imageWidth, imageHeight;
 	protected int xMouse; // current cursor offscreen x location
+	private double xMouseD = -1, yMouseD = -1; // the same, fractional (see getCursorLocD())
 	protected int yMouse; // current cursor offscreen y location
 	private boolean showCursorStatus = true;
 	private int sx2, sy2;
@@ -227,6 +228,17 @@ public class ImageCanvas extends Canvas implements MouseListener, MouseWheelList
 	private boolean openPending;
 	private boolean painted;
 	private boolean hideZoomIndicator;
+	/** Navigator (see setNavigatorMode()): off, for pyramid and large images, for all images. */
+	public static final int NAVIGATOR_OFF = 0, NAVIGATOR_LARGE = 1, NAVIGATOR_ALL = 2;
+	private static int navigatorMode = (int)Prefs.get("canvas.navigator", NAVIGATOR_LARGE);
+	private Image navigatorImage;
+	private String navigatorKey;
+	private boolean navigatorChanged;
+	/* Where the navigator was drawn (canvas pixels), null if not shown */
+	private Rectangle navigatorBounds;
+	private boolean navigating;
+	/* While the thumbnail is sampled: no pixels of a viewport provider (the image is the overview) */
+	private boolean navigatorSampling;
 	private boolean flattening;
 	private Timer pressTimer;
 	private Menu roiPopupMenu;
@@ -502,6 +514,7 @@ public class ImageCanvas extends Canvas implements MouseListener, MouseWheelList
 	public void setImageUpdated() {
 
 		imageUpdated = true;
+		navigatorChanged = true;
 	}
 
 	public void setPaintPending(boolean state) {
@@ -761,6 +774,7 @@ public class ImageCanvas extends Canvas implements MouseListener, MouseWheelList
 				drawRoi(roi, g);
 			} else if(roi != null)
 				drawRoi(roi, g);
+			navigatorBounds = null;
 			if(fitToParent == false) {
 				if(srcRect.width < imageWidth || srcRect.height < imageHeight) {
 					drawZoomIndicator(gc);
@@ -934,6 +948,7 @@ public class ImageCanvas extends Canvas implements MouseListener, MouseWheelList
 				drawOverlay(showAllOverlay, g);
 			if(roi != null)
 				drawRoi(roi, g);
+			navigatorBounds = null;
 			if(fitToParent == false) {
 				if(srcRect.width < imageWidth || srcRect.height < imageHeight) {
 					drawZoomIndicator(newGC);
@@ -1032,7 +1047,7 @@ public class ImageCanvas extends Canvas implements MouseListener, MouseWheelList
 	 */
 	protected boolean useViewport() {
 
-		return (isLargeImage(imageWidth, imageHeight) || viewportMaximum) && getDisplayImageScale() == 1.0;
+		return (isLargeImage(imageWidth, imageHeight) || viewportMaximum || imp.getViewportProvider() != null) && getDisplayImageScale() == 1.0;
 	}
 
 	/**
@@ -1064,8 +1079,10 @@ public class ImageCanvas extends Canvas implements MouseListener, MouseWheelList
 			scale = 1;
 			refineViewportLater();
 		}
-		int vw = Math.max(1, Math.min(srcRect.width, dw * scale));
-		int vh = Math.max(1, Math.min(srcRect.height, dh * scale));
+		/* Zoomed in: up to the detail of a viewport provider (e.g. a pyramid), else the pixels of the region */
+		double detail = getViewportDetail();
+		int vw = Math.max(1, (int)Math.min(Math.ceil(srcRect.width * detail), dw * scale));
+		int vh = Math.max(1, (int)Math.min(Math.ceil(srcRect.height * detail), dh * scale));
 		boolean maximum = useViewportMaximum(moving);
 		String content = (maximum ? "max " : "") + getViewportContentKey(ip);
 		boolean contentUnchanged = !viewportContentChanged && content.equals(viewportContent);
@@ -1171,6 +1188,10 @@ public class ImageCanvas extends Canvas implements MouseListener, MouseWheelList
 			if(vp != null)
 				return vp;
 		}
+		/* A viewport provider (e.g. a pyramid): the current channel */
+		ImageProcessor pp = getProviderViewport(imp, ip, imp.getChannel() - 1, r.x, r.y, r.width, r.height, vw, vh);
+		if(pp != null)
+			return pp;
 		return getViewportProcessor(ip, r.x, r.y, r.width, r.height, vw, vh, maximum);
 	}
 
@@ -1228,13 +1249,41 @@ public class ImageCanvas extends Canvas implements MouseListener, MouseWheelList
 		return true;
 	}
 
-	/* The content of the viewport image: the pixels, for a composite also its display state */
+	/* The content of the viewport image: the pixels, for a composite also its display state, the version of a provider */
 	private String getViewportContentKey(ImageProcessor ip) {
 
 		String key = Integer.toString(System.identityHashCode(ip.getPixels()));
 		if(imp instanceof CompositeImage)
 			key += " v" + ((CompositeImage)imp).getDisplayVersion();
+		ViewportProvider provider = imp.getViewportProvider();
+		if(provider != null)
+			key += " p" + System.identityHashCode(provider) + "." + provider.getVersion() + " " + imp.getCurrentSlice() + " " + ip.getMin() + "-" + ip.getMax();
 		return key;
+	}
+
+	/* Samples per image pixel of a viewport provider (at least 1), else 1 */
+	private double getViewportDetail() {
+
+		ViewportProvider provider = imp.getViewportProvider();
+		return provider != null ? Math.max(1.0, provider.getMaxDetail()) : 1.0;
+	}
+
+	/**
+	 * The pixels of a viewport provider (see ImagePlus.setViewportProvider()) for the region
+	 * (x, y, w, h) sampled to vw x vh, with the LUT, display range and threshold of ip; null
+	 * if there is no provider or it has no pixels (then the image is sampled).
+	 */
+	public static ImageProcessor getProviderViewport(ImagePlus imp, ImageProcessor ip, int c, int x, int y, int w, int h, int vw, int vh) {
+
+		ViewportProvider provider = imp.getViewportProvider();
+		if(provider == null || imp.getCanvas() != null && imp.getCanvas().navigatorSampling)
+			return null;
+		int[] pos = imp.convertIndexToPosition(imp.getCurrentSlice());
+		ImageProcessor vp = provider.getViewportPixels(c, pos[1] - 1, pos[2] - 1, x, y, w, h, vw, vh);
+		if(vp == null || vp.getWidth() != vw || vp.getHeight() != vh)
+			return null;
+		copyDisplay(ip, vp);
+		return vp;
 	}
 
 	/**
@@ -1300,12 +1349,18 @@ public class ImageCanvas extends Canvas implements MouseListener, MouseWheelList
 		else
 			for(int y = 0; y < vh; y++)
 				sampleRow.accept(y);
-		/*
-		 * The display. 8-bit: the current LUT of the image, which contains its display range and
-		 * the red of a threshold (getColorModel() would be the base LUT). 16 and 32-bit: the LUT,
-		 * the display range (scales them to 8-bit) and the threshold (its red is applied when the
-		 * 8-bit image is created).
-		 */
+		copyDisplay(ip, vp);
+		return vp;
+	}
+
+	/*
+	 * The display. 8-bit: the current LUT of the image, which contains its display range and
+	 * the red of a threshold (getColorModel() would be the base LUT). 16 and 32-bit: the LUT,
+	 * the display range (scales them to 8-bit) and the threshold (its red is applied when the
+	 * 8-bit image is created).
+	 */
+	private static void copyDisplay(ImageProcessor ip, ImageProcessor vp) {
+
 		if(ip instanceof ByteProcessor)
 			vp.setColorModel(ip.getCurrentColorModel());
 		else if(ip instanceof IntProcessor) { // LUT and display range (no threshold for ColorProcessor types)
@@ -1317,7 +1372,6 @@ public class ImageCanvas extends Canvas implements MouseListener, MouseWheelList
 			if(ip.getMinThreshold() != ImageProcessor.NO_THRESHOLD)
 				vp.setThreshold(ip.getMinThreshold(), ip.getMaxThreshold(), ip.getLutUpdateMode());
 		}
-		return vp;
 	}
 
 	/*
@@ -2035,11 +2089,119 @@ public class ImageCanvas extends Canvas implements MouseListener, MouseWheelList
 		gc.drawText(text, boxX + 3, boxY + 2, true);
 	}
 
+	/**
+	 * The navigator mode for all image windows: NAVIGATOR_OFF (the small zoom indicator),
+	 * NAVIGATOR_LARGE (pyramid and large images, the default) or NAVIGATOR_ALL. Saved in the
+	 * preferences.
+	 */
+	public static void setNavigatorMode(int mode) {
+
+		navigatorMode = Math.max(NAVIGATOR_OFF, Math.min(NAVIGATOR_ALL, mode));
+		Prefs.set("canvas.navigator", navigatorMode);
+	}
+
+	public static int getNavigatorMode() {
+
+		return navigatorMode;
+	}
+
+	/* Whether the zoomed-in view shows the navigator instead of the zoom indicator */
+	private boolean useNavigator() {
+
+		return navigatorMode == NAVIGATOR_ALL
+				|| navigatorMode == NAVIGATOR_LARGE && (imp.getViewportProvider() != null || isLargeImage(imageWidth, imageHeight));
+	}
+
+	/*
+	 * The navigator: a thumbnail of the whole image (with its LUTs, display ranges and channels)
+	 * and the visible region as a rectangle, in the upper left corner. Clicking or dragging in
+	 * it moves the view there (see navigateTo()).
+	 */
+	private void drawNavigator(GC gc) {
+
+		int max = Math.max(48, Math.min(160, Math.min(dstWidth, dstHeight) / 3));
+		double ar = (double)imageHeight / imageWidth;
+		int w1 = Math.max(4, ar > 1 ? (int)Math.round(max / ar) : max);
+		int h1 = Math.max(4, ar > 1 ? max : (int)Math.round(max * ar));
+		int x1 = 10, y1 = 10;
+		Image thumb = getNavigatorImage(w1, h1);
+		if(thumb != null) {
+			org.eclipse.swt.graphics.Rectangle b = thumb.getBounds();
+			gc.drawImage(thumb, 0, 0, b.width, b.height, x1, y1, w1, h1);
+		}
+		gc.setLineWidth(1);
+		gc.setForeground(getDisplay().getSystemColor(SWT.COLOR_DARK_GRAY));
+		gc.drawRectangle(x1 - 1, y1 - 1, w1 + 1, h1 + 1);
+		int x2 = x1 + (int)Math.floor(w1 * (double)srcRect.x / imageWidth);
+		int y2 = y1 + (int)Math.floor(h1 * (double)srcRect.y / imageHeight);
+		int w2 = Math.max(3, (int)Math.round(w1 * (double)srcRect.width / imageWidth));
+		int h2 = Math.max(3, (int)Math.round(h1 * (double)srcRect.height / imageHeight));
+		gc.setForeground(getDisplay().getSystemColor(SWT.COLOR_BLACK));
+		gc.drawRectangle(x2 - 1, y2 - 1, w2 + 1, h2 + 1);
+		gc.setForeground(getDisplay().getSystemColor(SWT.COLOR_YELLOW));
+		gc.drawRectangle(x2, y2, w2 - 1, h2 - 1);
+		navigatorBounds = new Rectangle(x1, y1, w1, h1);
+	}
+
+	/* The thumbnail, sampled again when the image, its display or the size changes */
+	private Image getNavigatorImage(int w, int h) {
+
+		ImageProcessor ip = imp.getProcessor();
+		if(ip == null)
+			return null;
+		int scale = getViewportScale(); // device pixels per point (Retina)
+		String key = w + "x" + h + "@" + scale + " " + System.identityHashCode(ip.getPixels()) + " " + System.identityHashCode(ip.getColorModel()) + " "
+				+ imp.getCurrentSlice() + " " + ip.getMin() + "-" + ip.getMax() + (imp instanceof CompositeImage ? " v" + ((CompositeImage)imp).getDisplayVersion() : "");
+		if(navigatorImage != null && !navigatorImage.isDisposed() && key.equals(navigatorKey) && !navigatorChanged)
+			return navigatorImage;
+		disposeNavigatorImage();
+		navigatorSampling = true;
+		try {
+			ImageProcessor tp = sampleViewport(ip, new Rectangle(0, 0, imageWidth, imageHeight), w * scale, h * scale, false);
+			navigatorImage = tp.createSwtImage();
+		} finally {
+			navigatorSampling = false;
+		}
+		navigatorKey = key;
+		navigatorChanged = false;
+		return navigatorImage;
+	}
+
+	private void disposeNavigatorImage() {
+
+		if(navigatorImage != null && !navigatorImage.isDisposed())
+			navigatorImage.dispose();
+		navigatorImage = null;
+	}
+
+	/* Centres the view on the image position of the navigator point (sx, sy) */
+	private void navigateTo(int sx, int sy) {
+
+		Rectangle nb = navigatorBounds;
+		if(nb == null)
+			return;
+		double fx = Math.max(0, Math.min(1, (sx - nb.x) / (double)nb.width));
+		double fy = Math.max(0, Math.min(1, (sy - nb.y) / (double)nb.height));
+		int nx = (int)Math.round(fx * imageWidth - srcRect.width / 2.0);
+		int ny = (int)Math.round(fy * imageHeight - srcRect.height / 2.0);
+		nx = Math.max(0, Math.min(imageWidth - srcRect.width, nx));
+		ny = Math.max(0, Math.min(imageHeight - srcRect.height, ny));
+		if(nx == srcRect.x && ny == srcRect.y)
+			return;
+		srcRect.x = nx;
+		srcRect.y = ny;
+		imp.draw();
+	}
+
 	/* Converted to SWT! */
 	void drawZoomIndicator(GC gc) {
 
 		if(hideZoomIndicator)
 			return;
+		if(useNavigator()) {
+			drawNavigator(gc);
+			return;
+		}
 		int x1 = 10;
 		int y1 = 10;
 		double aspectRatio = (double)imageHeight / imageWidth;
@@ -2094,6 +2256,33 @@ public class ImageCanvas extends Canvas implements MouseListener, MouseWheelList
 	}
 
 	/** Returns the current cursor location in image coordinates. */
+	/**
+	 * The last cursor position in image coordinates with the fraction of the pixel (e.g. for
+	 * the status bar of a pyramid image, whose full resolution has more pixels), or null.
+	 */
+	public double[] getCursorLocD() {
+
+		return xMouseD < 0 ? null : new double[]{xMouseD, yMouseD};
+	}
+
+	/**
+	 * The largest magnification: 32 (3200%); with a viewport provider (e.g. a pyramid) up to 4
+	 * times its full resolution (getMaxDetail()), so that the full resolution can be seen.
+	 */
+	public double getMaxMagnification() {
+
+		ViewportProvider provider = imp != null ? imp.getViewportProvider() : null;
+		return provider != null ? Math.max(32.0, 4 * provider.getMaxDetail()) : 32.0;
+	}
+
+	/** The next higher magnification, up to getMaxMagnification() (beyond 32: doubled). */
+	public double getHigherMagnification(double currentMag) {
+
+		double max = getMaxMagnification();
+		double newMag = currentMag >= 32.0 - 1e-9 ? currentMag * 2 : getHigherZoomLevel(currentMag);
+		return Math.min(newMag, max);
+	}
+
 	public Point getCursorLocSwt() {
 
 		return new Point(xMouse, yMouse);
@@ -2281,8 +2470,9 @@ public class ImageCanvas extends Canvas implements MouseListener, MouseWheelList
 
 	void setMagnification2(double magnification) {
 
-		if(magnification > 32.0)
-			magnification = 32.0;
+		double max = getMaxMagnification();
+		if(magnification > max)
+			magnification = max;
 		if(magnification < zoomLevels[0])
 			magnification = zoomLevels[0];
 		this.magnification = magnification;
@@ -2515,7 +2705,7 @@ public class ImageCanvas extends Canvas implements MouseListener, MouseWheelList
 	 */
 	public void zoomIn(int sx, int sy) {
 
-		if(magnification >= 32)
+		if(magnification >= getMaxMagnification() - 1e-9)
 			return;
 		scaleToFit = false;
 		boolean mouseMoved = sqr(sx - lastZoomSX) + sqr(sy - lastZoomSY) > MAX_MOUSEMOVE_ZOOM * MAX_MOUSEMOVE_ZOOM;
@@ -2526,7 +2716,7 @@ public class ImageCanvas extends Canvas implements MouseListener, MouseWheelList
 			zoomTargetOX = offScreenX(cursorInside ? sx : dstWidth / 2); // where to zoom, offscreen (image) coordinates
 			zoomTargetOY = offScreenY(cursorInside ? sy : dstHeight / 2);
 		}
-		double newMag = getHigherZoomLevel(magnification);
+		double newMag = getHigherMagnification(magnification);
 		int newWidth = (int)(imageWidth * newMag * aspectRatioX);
 		int newHeight = (int)(imageHeight * newMag * aspectRatioY);
 		Dimension newSize = canEnlarge(newWidth, newHeight);
@@ -2993,6 +3183,12 @@ public class ImageCanvas extends Canvas implements MouseListener, MouseWheelList
 		calculateAspectRatio();
 		startX = toViewX(e.x);
 		startY = toViewY(e.y);
+		/* The navigator: moves the view (no tool) */
+		if(e.button == 1 && navigatorBounds != null && navigatorBounds.contains(e.x, e.y)) {
+			navigating = true;
+			navigateTo(e.x, e.y);
+			return;
+		}
 		// System.out.println(flags);
 		/* ImageJ starts here (mousePressed)! */
 		showCursorStatus = true;
@@ -3600,6 +3796,10 @@ public class ImageCanvas extends Canvas implements MouseListener, MouseWheelList
 		 * https://docs.oracle.com/javase%2F7%2Fdocs%2Fapi%2F%2F/constant-values.html#
 		 * java.awt.event.MouseEvent.MOUSE_CLICKED
 		 */
+		if(navigating) {
+			navigating = false;
+			return;
+		}
 		java.awt.event.MouseEvent evt = SWTUtils.toAwtMouseEvent(e);
 		/* mouseClicked implementation! */
 		if(isClicked) {
@@ -3748,6 +3948,13 @@ public class ImageCanvas extends Canvas implements MouseListener, MouseWheelList
 	public void mouseMove(MouseEvent e) {
 
 		/* Converting SWT to AWT MouseEvents! */
+		if(navigating) {
+			if((e.stateMask & SWT.BUTTON1) != 0)
+				navigateTo(e.x, e.y);
+			else
+				navigating = false;
+			return;
+		}
 		java.awt.event.MouseEvent evt = SWTUtils.toAwtMouseEvent(e);
 		flags = SwtToAwtLegacy.fromSwtMouseEvent(e);
 		/* Detect mouse drag - Left Button pressed! */
@@ -3763,6 +3970,8 @@ public class ImageCanvas extends Canvas implements MouseListener, MouseWheelList
 		int sy = toViewY(e.y);
 		int ox = offScreenX(sx);
 		int oy = offScreenY(sy);
+		xMouseD = offScreenXD(sx);
+		yMouseD = offScreenYD(sy);
 		// System.out.println(flags);
 		setCursor(sx, sy, ox, oy);
 		mousePressedX = mousePressedY = -1;
@@ -3928,6 +4137,7 @@ public class ImageCanvas extends Canvas implements MouseListener, MouseWheelList
 	@Override
 	public void widgetDisposed(DisposeEvent e) {
 
+		disposeNavigatorImage();
 		dispose();
 	}
 

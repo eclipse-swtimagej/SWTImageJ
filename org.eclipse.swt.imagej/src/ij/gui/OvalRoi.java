@@ -5,6 +5,7 @@ import java.awt.Graphics;
 import java.awt.Graphics2D;
 import java.awt.Polygon;
 import java.awt.geom.Ellipse2D;
+import java.awt.geom.Rectangle2D;
 
 import ij.ImagePlus;
 import ij.measure.Calibration;
@@ -86,6 +87,11 @@ public class OvalRoi extends Roi {
 		double asp;
 		if(clipboard != null)
 			return;
+		double grid = center || constrain || aspect ? 0 : detailGrid();
+		if(grid > 0) {
+			moveHandleD(sx, sy, grid);
+			return;
+		}
 		int ox = offScreenX(sx);
 		int oy = offScreenY(sy);
 		// IJ.log("moveHandle: "+activeHandle+" "+ox+" "+oy);
@@ -301,14 +307,21 @@ public class OvalRoi extends Roi {
 		int sh = (int)(height * mag * ic.aspectRatioY);
 		int sx1 = (int)(screenX(x) * ic.aspectRatioX);
 		int sy1 = (int)(screenY(y) * ic.aspectRatioY);
+		/* Pyramid images (detail view): the fractional bounds exactly, otherwise as in ImageJ */
+		boolean pyramid = imp != null && imp.isViewportProviderAttached();
 		if(subPixelResolution() && bounds != null) {
 			sw = (int)(bounds.width * mag * ic.aspectRatioX);
 			sh = (int)(bounds.height * mag * ic.aspectRatioY);
-			sx1 = screenXD((int)(bounds.x * ic.aspectRatioX));
-			sy1 = screenYD((int)(bounds.y * ic.aspectRatioY));
+			if(pyramid) {
+				sx1 = (int)(screenXD(bounds.x) * ic.aspectRatioX);
+				sy1 = (int)(screenYD(bounds.y) * ic.aspectRatioY);
+			} else {
+				sx1 = screenXD((int)(bounds.x * ic.aspectRatioX));
+				sy1 = screenYD((int)(bounds.y * ic.aspectRatioY));
+			}
 		}
-		int sw2 = (int)(0.14645 * width * mag * ic.aspectRatioX);
-		int sh2 = (int)(0.14645 * height * mag * ic.aspectRatioY);
+		int sw2 = pyramid ? (int)(0.14645 * sw) : (int)(0.14645 * width * mag * ic.aspectRatioX);
+		int sh2 = pyramid ? (int)(0.14645 * sh) : (int)(0.14645 * height * mag * ic.aspectRatioY);
 		if(ic.isFitToParent()) {
 			/* Chart view: the edges exactly where the stretched image draws them (see ImageCanvas.fitScreenX()) */
 			boolean sub = subPixelResolution() && bounds != null;
@@ -405,7 +418,9 @@ public class OvalRoi extends Roi {
 	/** Returns this OvalRoi as a FloatPolygon approximating the ellipse. */
 	public FloatPolygon getFloatPolygon() {
 
-		ShapeRoi sr = new ShapeRoi(new java.awt.geom.Ellipse2D.Double(x - 0.0004, y - 0.0004, width + 0.0008, height + 0.0008)); // better accuracy with slightly increased size
+		/* On pyramid images (detail view) with sub-pixel resolution the fractional bounds, otherwise as in ImageJ */
+		Rectangle2D r = subPixelResolution() && bounds != null && imp != null && imp.isViewportProviderAttached() ? bounds : new Rectangle2D.Double(x, y, width, height);
+		ShapeRoi sr = new ShapeRoi(new java.awt.geom.Ellipse2D.Double(r.getX() - 0.0004, r.getY() - 0.0004, r.getWidth() + 0.0008, r.getHeight() + 0.0008)); // better accuracy with slightly increased size
 		return sr.getFloatPolygon();
 	}
 

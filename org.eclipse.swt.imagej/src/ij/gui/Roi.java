@@ -265,6 +265,8 @@ public class Roi extends Object implements Cloneable, java.io.Serializable, Iter
 		if(ic != null) {
 			ox = ic.offScreenX2(sx);
 			oy = ic.offScreenY2(sy);
+			growXD = ic.offScreenXD(sx);
+			growYD = ic.offScreenYD(sy);
 		}
 		setLocation(ox, oy);
 		this.cornerDiameter = cornerDiameter;
@@ -999,10 +1001,141 @@ public class Roi extends Object implements Cloneable, java.io.Serializable, Iter
 		state = NORMAL;
 	}
 
+	/* The start of a rectangle or oval being drawn, fractional (see detailGrid()) */
+	private double growXD, growYD;
+
+	/**
+	 * Images with a viewport provider (e.g. a pyramid), zoomed in: rectangles and ovals are
+	 * drawn, resized and moved with the positions of the finer pixels shown (sub-pixel
+	 * coordinates of the image), on a grid of 1/n image pixels; returns n, or 0 (image pixels).
+	 */
+	protected double detailGrid() {
+
+		if(ic == null || imp == null || cornerDiameter > 0 || (type != RECTANGLE && type != OVAL) || getClass() != Roi.class && !(this instanceof OvalRoi))
+			return 0;
+		ViewportProvider provider = imp.getViewportProvider();
+		if(provider == null || provider.getMaxDetail() <= 1 || !magnificationForSubPixel())
+			return 0;
+		return Math.max(1, Math.min(provider.getMaxDetail(), Math.floor(ic.getMagnification())));
+	}
+
+	private static double snap(double v, double n) {
+
+		return Math.round(v * n) / n;
+	}
+
+	/* Sets the fractional bounds (sub-pixel resolution) and the pixel bounds that contain them */
+	private void setBoundsD(double x0, double y0, double w, double h) {
+
+		bounds = new Rectangle2D.Double(x0, y0, w, h);
+		subPixel = true;
+		cachedMask = null;
+		x = (int)Math.floor(x0);
+		y = (int)Math.floor(y0);
+		width = w <= 0 ? 0 : Math.max(1, (int)Math.ceil(x0 + w - 1e-9) - x);
+		height = h <= 0 ? 0 : Math.max(1, (int)Math.ceil(y0 + h - 1e-9) - y);
+	}
+
+	private void redrawD() {
+
+		updateClipRect();
+		imp.draw(clipX, clipY, clipWidth, clipHeight);
+		oldX = x;
+		oldY = y;
+		oldWidth = width;
+		oldHeight = height;
+	}
+
+	/* grow() with fractional positions (see detailGrid()) */
+	private void growD(int sx, int sy, double n) {
+
+		double xs = snap(growXD, n), ys = snap(growYD, n);
+		double xn = snap(ic.offScreenXD(sx), n), yn = snap(ic.offScreenYD(sy), n);
+		if(type == RECTANGLE) {
+			xn = Math.max(0, Math.min(xMax, xn));
+			yn = Math.max(0, Math.min(yMax, yn));
+		}
+		if(constrain) { // square
+			double d = Math.min(Math.abs(xn - xs), Math.abs(yn - ys));
+			xn = xs + Math.signum(xn - xs) * d;
+			yn = ys + Math.signum(yn - ys) * d;
+		}
+		double w, h, x0, y0;
+		if(center) {
+			w = Math.abs(xn - xs) * 2;
+			h = Math.abs(yn - ys) * 2;
+			x0 = xs - w / 2;
+			y0 = ys - h / 2;
+		} else {
+			w = Math.abs(xn - xs);
+			h = Math.abs(yn - ys);
+			x0 = Math.min(xn, xs);
+			y0 = Math.min(yn, ys);
+		}
+		setBoundsD(x0, y0, w, h);
+		redrawD();
+	}
+
+	/* moveHandle() with fractional positions, without center, square or aspect ratio (see detailGrid()) */
+	protected void moveHandleD(int sx, int sy, double n) {
+
+		Rectangle2D.Double b = bounds != null ? bounds : new Rectangle2D.Double(x, y, width, height);
+		double x1 = b.x, y1 = b.y, x2 = b.x + b.width, y2 = b.y + b.height;
+		double ox = snap(ic.offScreenXD(sx), n), oy = snap(ic.offScreenYD(sy), n);
+		if(type == RECTANGLE) {
+			ox = Math.max(0, Math.min(xMax, ox));
+			oy = Math.max(0, Math.min(yMax, oy));
+		}
+		/* Oval: the corner handles are on the ellipse */
+		double w2 = type == OVAL ? 0.14645 * b.width : 0, h2 = type == OVAL ? 0.14645 * b.height : 0;
+		switch(activeHandle) {
+			case 0:
+				x1 = ox - w2;
+				y1 = oy - h2;
+				break;
+			case 1:
+				y1 = oy;
+				break;
+			case 2:
+				x2 = ox + w2;
+				y1 = oy - h2;
+				break;
+			case 3:
+				x2 = ox;
+				break;
+			case 4:
+				x2 = ox + w2;
+				y2 = oy + h2;
+				break;
+			case 5:
+				y2 = oy;
+				break;
+			case 6:
+				x1 = ox - w2;
+				y2 = oy + h2;
+				break;
+			case 7:
+				x1 = ox;
+				break;
+		}
+		double min = 1 / n;
+		if(x2 - x1 < min)
+			x1 = x2 - min;
+		if(y2 - y1 < min)
+			y1 = y2 - min;
+		setBoundsD(x1, y1, x2 - x1, y2 - y1);
+		redrawD();
+	}
+
 	protected void grow(int sx, int sy) {
 
 		if(clipboard != null)
 			return;
+		double grid = detailGrid();
+		if(grid > 0) {
+			growD(sx, sy, grid);
+			return;
+		}
 		int xNew = ic.offScreenX2(sx);
 		int yNew = ic.offScreenY2(sy);
 		if(type == RECTANGLE) {
@@ -1086,6 +1219,11 @@ public class Roi extends Object implements Cloneable, java.io.Serializable, Iter
 		double asp;
 		if(clipboard != null)
 			return;
+		double grid = center || constrain || aspect ? 0 : detailGrid();
+		if(grid > 0) {
+			moveHandleD(sx, sy, grid);
+			return;
+		}
 		int ox = ic.offScreenX2(sx);
 		int oy = ic.offScreenY2(sy);
 		if(ox < 0)
@@ -1295,6 +1433,28 @@ public class Roi extends Object implements Cloneable, java.io.Serializable, Iter
 
 	void move(int sx, int sy) {
 
+		double grid = bounds != null && subPixel ? detailGrid() : 0;
+		if(grid > 0) { // fractional steps (see detailGrid())
+			double dx = snap(offScreenXD(sx) - startXD, grid), dy = snap(offScreenYD(sy) - startYD, grid);
+			if(constrain) {
+				if(Math.abs(dx) > Math.abs(dy))
+					dy = 0;
+				else
+					dx = 0;
+			}
+			double nx = bounds.x + dx, ny = bounds.y + dy;
+			if(clipboard == null && type == RECTANGLE) {
+				nx = Math.max(0, Math.min(xMax - bounds.width, nx));
+				ny = Math.max(0, Math.min(yMax - bounds.height, ny));
+			}
+			if(nx == bounds.x && ny == bounds.y)
+				return;
+			startXD += nx - bounds.x;
+			startYD += ny - bounds.y;
+			setBoundsD(nx, ny, bounds.width, bounds.height);
+			redrawD();
+			return;
+		}
 		if(constrain) { // constrain translation in 90deg steps
 			int dx = sx - previousSX;
 			int dy = sy - previousSY;

@@ -609,6 +609,16 @@ public class PlugInFilterRunner implements Runnable, DialogListener {
 		ImageProcessor ip = imp.getProcessor();
 		Roi originalRoi = imp.getRoi();
 		originalOverlay = imp.getOverlay();
+		imp.pauseViewportProvider(true); // the preview is in the image: not the finer pixels of a pyramid
+		try {
+			runPreview(thread, ip, originalRoi);
+		} finally {
+			imp.pauseViewportProvider(false);
+		}
+	}
+
+	private void runPreview(Thread thread, ImageProcessor ip, Roi originalRoi) {
+
 		FloatProcessor fp = null;
 		prepareProcessor(ip, imp);
 		announceSliceNumber(imp.getCurrentSlice());
@@ -677,6 +687,8 @@ public class PlugInFilterRunner implements Runnable, DialogListener {
 		}
 		imp.updateAndDraw(); // display current state of image (reset or result of preview)
 		sliceForThread.remove(thread); // no need to announce the slice number any more
+		if(previewDataOk && bgKeepPreview && ipChanged)
+			imp.changes = true; // the preview is kept as the result: the finer pixels no longer match
 	}
 
 	/**

@@ -121,6 +121,10 @@ public class Zoom implements PlugIn {
 
 	public void run(String arg) {
 
+		if(arg.equals("navigator")) {
+			navigatorOptions();
+			return;
+		}
 		ImagePlus imp = WindowManager.getCurrentImage();
 		if(imp == null) {
 			IJ.noImage();
@@ -193,6 +197,24 @@ public class Zoom implements PlugIn {
 			scaleToFit(imp);
 	}
 
+	/* Image>Zoom>Navigator...: when zoomed-in views show the navigator */
+	private void navigatorOptions() {
+
+		String[] modes = {"Off (zoom indicator)", "Pyramid and large images", "All images"};
+		GenericDialog gd = new GenericDialog("Navigator");
+		gd.addChoice("Show navigator:", modes, modes[ImageCanvas.getNavigatorMode()]);
+		gd.addMessage("Zoomed in, a thumbnail of the image in the upper left corner shows\nthe visible region. Click or drag in it to move the view.");
+		gd.showDialog();
+		if(gd.wasCanceled())
+			return;
+		ImageCanvas.setNavigatorMode(gd.getNextChoiceIndex());
+		for(int id : ij.WindowManager.getIDList() != null ? ij.WindowManager.getIDList() : new int[0]) {
+			ImagePlus imp = ij.WindowManager.getImage(id);
+			if(imp != null && imp.getCanvas() != null)
+				imp.draw();
+		}
+	}
+
 	void zoomToSelection(ImagePlus imp, ImageCanvas ic) {
 
 		waitUntilActivated(imp);
@@ -207,13 +229,13 @@ public class Zoom implements PlugIn {
 		int marginh = (int)((w.height - mag * imp.getHeight()));
 		int x = r.x + r.width / 2;
 		int y = r.y + r.height / 2;
-		mag = ic.getHigherZoomLevel(mag);
+		mag = ic.getHigherMagnification(mag);
 		while(r.width * mag < w.width - marginw && r.height * mag < w.height - marginh) {
 			ic.zoomIn(ic.screenX(x), ic.screenY(y));
 			double cmag = ic.getMagnification();
-			if(cmag == 32.0)
+			if(cmag >= ic.getMaxMagnification() - 1e-9)
 				break;
-			mag = ic.getHigherZoomLevel(cmag);
+			mag = ic.getHigherMagnification(cmag);
 			w = imp.getWindow().getBounds();
 		}
 	}
@@ -275,6 +297,8 @@ public class Zoom implements PlugIn {
 			else
 				Recorder.recordCall("Zoom.set(imp, " + mag + ", " + x + ", " + y + ");");
 		}
+		if(imp.getViewportProvider() != null) // pyramid: up to the finest level (normal images as in ImageJ)
+			mag = Math.min(mag, ic.getMaxMagnification());
 		if(x < 0)
 			x = 0;
 		if(y < 0)

@@ -37,6 +37,10 @@ public class Undo {
 	private static LUT lutCopy;
 	private static Overlay overlayCopy;
 	private static int overlayImageID;
+	/* The image whose viewport provider (pyramid) was in use when the change was set up, and
+	   for FILTER whether the change is undone (the GUI toggles undo and redo) */
+	private static int viewportImageID;
+	private static boolean filterUndone;
 	
 	public static void setup(int what, ImagePlus imp) {
 		if (imp==null) {
@@ -54,6 +58,10 @@ public class Undo {
 		}
 		whatToUndo = what;
 		imageID = imp.getID();
+		if (what==FILTER || what==TYPE_CONVERSION || what==TRANSFORM || what==MACRO || what==COMPOUND_FILTER) {
+			viewportImageID = imp.isViewportProviderAttached() ? imp.getID() : 0;
+			filterUndone = false;
+		}
 		if (what==TYPE_CONVERSION) {
 			ipCopy = imp.getProcessor();
 			calCopy = (Calibration)imp.getCalibration().clone();
@@ -116,7 +124,14 @@ public class Undo {
 		roiCopy = null;
 		lutCopy = null;
 		overlayCopy = null;
+		viewportImageID = 0;
 	}	
+
+	/* After undoing a change: the viewport provider (pyramid) the change turned off is used again */
+	private static void restoreViewport(ImagePlus imp) {
+		if (viewportImageID!=0 && imp.getID()==viewportImageID)
+			imp.restoreViewportProvider();
+	}
 
 	public static void undo() {
 		ImagePlus imp = WindowManager.getCurrentImage();
@@ -137,10 +152,18 @@ public class Undo {
 				if (ip!=null) {
 					if (!IJ.macroRunning()) {
 						ip.swapPixelArrays();
+						if (viewportImageID!=0 && imp.getID()==viewportImageID) { // undo and redo toggle
+							filterUndone = !filterUndone;
+							if (filterUndone)
+								imp.restoreViewportProvider();
+							else
+								imp.changes = true;
+						}
 						imp.updateAndDraw();
 						return; // don't reset
 					} else {
 						ip.reset();
+						restoreViewport(imp);
 						imp.updateAndDraw();
 					}
 				}
@@ -152,17 +175,21 @@ public class Undo {
 					if (whatToUndo==TYPE_CONVERSION && calCopy!=null)
 						imp.setCalibration(calCopy);
 					if (swapImages(new ImagePlus("",ipCopy), imp)) {
+						restoreViewport(imp);
 						imp.updateAndDraw();
 						return;
 					} else
 						imp.setProcessor(null, ipCopy);
+					restoreViewport(imp);
 					if (whatToUndo==COMPOUND_FILTER_DONE || whatToUndo==TYPE_CONVERSION)
 						undoOverlay(imp, true);
 				}
 				break;
 			case TRANSFORM:
-				if (impCopy!=null)
+				if (impCopy!=null) {
 					imp.setStack(impCopy.getStack());
+					restoreViewport(imp);
+				}
 				break;
 			case PASTE:
 				Roi roi = imp.getRoi();
@@ -178,6 +205,7 @@ public class Undo {
 				if (ipCopy!=null) {
 					imp.setProcessor(ipCopy);
 					if (calCopy!=null) imp.setCalibration(calCopy);
+					restoreViewport(imp);
 				}
 				break;
 			case OVERLAY_ADDITION:

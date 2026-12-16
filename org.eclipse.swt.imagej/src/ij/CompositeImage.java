@@ -521,8 +521,11 @@ public class CompositeImage extends ImagePlus {
 		ImageProcessor[] vcip = new ImageProcessor[nChannels];
 		for(int i = 0; i < nChannels; i++) {
 			/* The inverted composite reads all channels */
-			if(active[i] || projectionMode == ImageProcessor.INVERT_PROJECTION)
-				vcip[i] = ij.gui.ImageCanvas.getViewportProcessor(cip[i], x, y, w, h, vw, vh, maximum);
+			if(active[i] || projectionMode == ImageProcessor.INVERT_PROJECTION) {
+				/* A viewport provider (e.g. a pyramid) gives finer pixels of the channel */
+				ImageProcessor pp = getViewportProvider() != null ? ij.gui.ImageCanvas.getProviderViewport(this, cip[i], i, x, y, w, h, vw, vh) : null;
+				vcip[i] = pp != null ? pp : ij.gui.ImageCanvas.getViewportProcessor(cip[i], x, y, w, h, vw, vh, maximum);
+			}
 		}
 		int[] rgb = new int[vw * vh];
 		if(projectionMode == ImageProcessor.INVERT_PROJECTION) {

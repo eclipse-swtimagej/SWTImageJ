@@ -162,6 +162,14 @@ public class ImagePlus implements ImageObserver, Measurements, Cloneable {
 	public boolean setIJMenuBar = Prefs.setIJMenuBar;
 	private Plot plot;
 	private Properties imageProperties;
+	/* Finer pixels for the display, e.g. of a pyramid (see setViewportProvider()) */
+	private ij.gui.ViewportProvider viewportProvider;
+	/* Width, height, bit depth and stack size of the image when the viewport provider was set */
+	private int[] viewportGeometry;
+	/* The provider removed because the image was changed (see restoreViewportProvider()) */
+	private ij.gui.ViewportProvider detachedProvider;
+	/* While a filter preview runs: the image itself is shown (see pauseViewportProvider()) */
+	private volatile boolean viewportPaused;
 	private Color borderColor;
 	private org.eclipse.swt.widgets.Composite editorParent;
 	private boolean temporary;
@@ -1415,6 +1423,114 @@ public class ImagePlus implements ImageObserver, Measurements, Cloneable {
 	/**
 	 * Returns the ImageCanvas being used to display this image, or null.
 	 */
+	/**
+	 * Sets a source of finer pixels for the display (e.g. the levels of a
+	 * multi-resolution pyramid): when zoomed in, the window shows more detail than
+	 * the image has (see ViewportProvider). Null removes it.
+	 */
+	public void setViewportProvider(ij.gui.ViewportProvider provider) {
+
+		viewportProvider = provider;
+		viewportGeometry = provider != null ? new int[]{width, height, getBitDepth(), getStackSize()} : null;
+		detachedProvider = null;
+		ImageCanvas ic = getCanvas();
+		if(ic != null) {
+			ic.setImageUpdated();
+			ic.repaint();
+		}
+	}
+
+	/**
+	 * The source of finer pixels for the display, or null (see setViewportProvider()). The
+	 * provider is removed when the image is changed (changes is set, e.g. by a filter, or the
+	 * size, type or number of slices changed): its pixels would no longer match the image.
+	 */
+	public ij.gui.ViewportProvider getViewportProvider() {
+
+		ij.gui.ViewportProvider p = checkViewportProvider();
+		return viewportPaused ? null : p;
+	}
+
+	/**
+	 * Whether the image uses a viewport provider (also while it is paused, see
+	 * pauseViewportProvider()), e.g. for Edit > Undo.
+	 */
+	public boolean hasViewportProvider() {
+
+		return checkViewportProvider() != null;
+	}
+
+	/**
+	 * Whether the viewport provider is still attached and the image has the size and type it
+	 * had when the provider was set, regardless of the 'changes' flag: for Undo.setup(), which
+	 * some commands call after setting 'changes' but before changing the pixels.
+	 */
+	public boolean isViewportProviderAttached() {
+
+		return viewportProvider != null && viewportGeometryMatches();
+	}
+
+	/* The provider, removed if the image was changed */
+	private ij.gui.ViewportProvider checkViewportProvider() {
+
+		ij.gui.ViewportProvider p = viewportProvider;
+		if(p != null && (changes || !viewportGeometryMatches())) {
+			viewportProvider = null;
+			detachedProvider = p;
+			p.setActive(false);
+			IJ.log("\"" + getTitle() + "\": the detail view (pyramid) is off because the image was changed;\n   Edit > Undo or reopening the image shows the full resolution again.");
+			return null;
+		}
+		return p;
+	}
+
+	private boolean viewportGeometryMatches() {
+
+		int[] g = viewportGeometry;
+		return g != null && width == g[0] && height == g[1] && getBitDepth() == g[2] && getStackSize() == g[3];
+	}
+
+	/**
+	 * Uses the viewport provider again that was removed because the image was changed, if
+	 * the image has its size and type again: for Edit > Undo, which restores the image as it
+	 * was before the change (changes is set to false). Returns true if the provider is used.
+	 */
+	public boolean restoreViewportProvider() {
+
+		ij.gui.ViewportProvider p = detachedProvider != null ? detachedProvider : viewportProvider;
+		if(p == null || !viewportGeometryMatches())
+			return false;
+		changes = false;
+		if(detachedProvider != null) {
+			detachedProvider = null;
+			viewportProvider = p;
+			p.setActive(true);
+			IJ.log("\"" + getTitle() + "\": the detail view (pyramid) is on again.");
+		}
+		ImageCanvas ic = getCanvas();
+		if(ic != null)
+			ic.setImageUpdated();
+		return true;
+	}
+
+	/**
+	 * Shows the image itself instead of the pixels of the viewport provider while paused,
+	 * e.g. during the preview of a filter (the finer pixels would hide the preview).
+	 */
+	public void pauseViewportProvider(boolean pause) {
+
+		if(viewportPaused == pause)
+			return;
+		viewportPaused = pause;
+		if(viewportProvider != null) {
+			ImageCanvas ic = getCanvas();
+			if(ic != null) {
+				ic.setImageUpdated();
+				ic.repaint();
+			}
+		}
+	}
+
 	public ImageCanvas getCanvas() {
 
 		return win != null ? win.getImageCanvas() : flatteningCanvas;
@@ -3679,10 +3795,13 @@ public class ImagePlus implements ImageObserver, Measurements, Cloneable {
 		Roi roi2 = getRoi();
 		if(ij != null && !IJ.statusBarProtected() && (roi2 == null || roi2.getState() == Roi.NORMAL)) {
 			String title = IJ.altKeyDown() ? " (" + getTitle() + ")" : "";
-			ij.showStatus(getLocationAsString(x, y) + getValueAsString(x, y) + title);
+			String status = getProviderStatus(x, y);
+			if(status == null)
+				status = getLocationAsString(x, y) + getValueAsString(x, y);
+			ij.showStatus(status + title);
 			/* If we want to display on canvas tooltip information! */
 			if(isToolTipEnabled) {
-				showTooltipOverlay(x, y, getLocationAsString(x, y) + getValueAsString(x, y) + title);
+				showTooltipOverlay(x, y, status + title);
 			} else {
 				hideTooltipOverlay();
 			}
@@ -3810,6 +3929,60 @@ public class ImagePlus implements ImageObserver, Measurements, Cloneable {
 				s += ", z=" + d2s(cal.getZ(z)) + zz;
 			}
 		}
+		return s;
+	}
+
+	/*
+	 * With a viewport provider (e.g. a pyramid): the position in pixels of the full
+	 * resolution and the value from the finest pixels loaded; null without a provider or
+	 * value (then the image is used).
+	 */
+	private String getProviderStatus(int x, int y) {
+
+		ij.gui.ViewportProvider p = getViewportProvider();
+		ImageCanvas ic = getCanvas();
+		if(p == null || ic == null || getProperty("FHT") != null)
+			return null;
+		double[] loc = ic.getCursorLocD();
+		double xd = loc != null && (int)Math.floor(loc[0]) == x ? loc[0] : x + 0.5;
+		double yd = loc != null && (int)Math.floor(loc[1]) == y ? loc[1] : y + 0.5;
+		int[] pos = convertIndexToPosition(getCurrentSlice());
+		double[] v = p.getPixelValue(pos[0] - 1, pos[1] - 1, pos[2] - 1, xd, yd);
+		if(v == null)
+			return null;
+		Calibration cal = getCalibration();
+		long fx = (long)v[1], fy = (long)v[2];
+		String s;
+		if(cal.scaled())
+			s = " x=" + IJ.d2s(cal.getX(xd), 2) + " (" + fx + "), y=" + IJ.d2s(cal.getY(yd, height), 2) + " (" + fy + ")";
+		else
+			s = " x=" + fx + ", y=" + fy;
+		if(getStackSize() > 1) {
+			int z = isDisplayedHyperStack() ? getSlice() - 1 : getCurrentSlice() - 1;
+			s += ", z=" + d2s(cal.getZ(z));
+		}
+		double value = v[0];
+		switch(getType()) {
+			case GRAY8:
+			case GRAY16:
+				double cValue = cal.getCValue((int)value);
+				s += cValue == (int)value ? ", value=" + (int)value : ", value=" + IJ.d2s(cValue) + " (" + (int)value + ")";
+				break;
+			case GRAY32:
+				s += ", value=" + ((int)value == value ? IJ.d2s(value, 0) + ".0" : IJ.d2s(value, 4, 7));
+				break;
+			case COLOR_RGB:
+				int c = (int)value;
+				int r = (c >> 16) & 255, g = (c >> 8) & 255, b = c & 255;
+				s += ", value=" + IJ.pad(r, 3) + "," + IJ.pad(g, 3) + "," + IJ.pad(b, 3) + " (" + Colors.colorToString(new Color(r, g, b)) + ")";
+				break;
+			default:
+				return null;
+		}
+		/* The value of a coarser level (the finer pixels are not loaded yet) */
+		double max = p.getMaxDetail();
+		if(v[3] < max - 1e-6)
+			s += " (1:" + IJ.d2s(max / v[3], 0) + ")";
 		return s;
 	}
 
