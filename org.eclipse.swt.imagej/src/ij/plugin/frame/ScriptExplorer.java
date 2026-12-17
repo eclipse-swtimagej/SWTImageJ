@@ -1862,7 +1862,7 @@ public class ScriptExplorer extends PlugInFrame implements WindowSwt {
 		}
 		String sourcePath = String.join(File.pathSeparator, sourceRoots);
 		/* Extra directories added via "Add to Classpath" (see Menus.getExtraClassPathDirectories()), so a plugin referencing a class/jar there can be packaged too. */
-		StringBuilder baseClassPath = new StringBuilder(System.getProperty("java.class.path"));
+		StringBuilder baseClassPath = new StringBuilder(ij.plugin.Compiler.getJavaClassPath());
 		for(String extra : Menus.getExtraClassPathDirectories()) {
 			baseClassPath.append(File.pathSeparator).append(extra);
 		}

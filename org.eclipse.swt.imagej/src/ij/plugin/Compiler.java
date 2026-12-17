@@ -215,7 +215,7 @@ public class Compiler implements PlugIn, FilenameFilter {
 
 		long start = System.currentTimeMillis();
 		StringBuffer sb = new StringBuffer();
-		sb.append(System.getProperty("java.class.path"));
+		sb.append(getJavaClassPath());
 		File f = new File(path);
 		if(f != null) // add directory containing file to classpath
 			sb.append(File.pathSeparator + f.getParent());
@@ -227,6 +227,91 @@ public class Compiler implements PlugIn, FilenameFilter {
 			addJars(extra, sb);
 		}
 		return sb.toString();
+	}
+
+	private static String bundleClassPath;
+
+	/**
+	 * The classpath for compiling plugins: "java.class.path" and, when ImageJ runs in an OSGi
+	 * application (Bio7, OpenChrom, an Eclipse RCP application), the SWTImageJ bundle with all
+	 * bundles it depends on (e.g. SWT, JFace) and their fragments (SWT's classes are in the
+	 * platform fragment). Under OSGi "java.class.path" only contains the launcher, so the
+	 * ImageJ classes would be missing.
+	 */
+	public static String getJavaClassPath() {
+
+		String cp = System.getProperty("java.class.path", "");
+		if(bundleClassPath == null)
+			bundleClassPath = computeBundleClassPath();
+		return bundleClassPath.isEmpty() ? cp : cp + File.pathSeparator + bundleClassPath;
+	}
+
+	private static String computeBundleClassPath() {
+
+		try {
+			org.osgi.framework.Bundle self = org.osgi.framework.FrameworkUtil.getBundle(Compiler.class);
+			if(self == null)
+				return ""; // not in OSGi (standalone)
+			java.util.LinkedHashSet<org.osgi.framework.Bundle> bundles = new java.util.LinkedHashSet<>();
+			java.util.ArrayDeque<org.osgi.framework.Bundle> todo = new java.util.ArrayDeque<>();
+			todo.add(self);
+			while(!todo.isEmpty()) {
+				org.osgi.framework.Bundle b = todo.poll();
+				if(b.getBundleId() == 0 || !bundles.add(b))
+					continue; // the system bundle: the JDK and the framework
+				org.osgi.framework.wiring.BundleWiring w = b.adapt(org.osgi.framework.wiring.BundleWiring.class);
+				if(w == null)
+					continue;
+				for(org.osgi.framework.wiring.BundleWire wire : w.getRequiredWires(null))
+					if(!org.osgi.framework.namespace.HostNamespace.HOST_NAMESPACE.equals(wire.getCapability().getNamespace()))
+						todo.add(wire.getProviderWiring().getBundle());
+				/* Fragments (e.g. the SWT platform fragment with the SWT classes) */
+				for(org.osgi.framework.wiring.BundleWire wire : w.getProvidedWires(org.osgi.framework.namespace.HostNamespace.HOST_NAMESPACE))
+					todo.add(wire.getRequirerWiring().getBundle());
+			}
+			java.util.LinkedHashSet<String> paths = new java.util.LinkedHashSet<>();
+			for(org.osgi.framework.Bundle b : bundles)
+				addBundle(b, paths);
+			return String.join(File.pathSeparator, paths);
+		} catch(Throwable e) { // no OSGi classes (standalone) or an unexpected bundle layout
+			if(IJ.debugMode)
+				IJ.log("Compiler: bundle classpath: " + e);
+			return "";
+		}
+	}
+
+	private static void addBundle(org.osgi.framework.Bundle b, java.util.Set<String> paths) throws IOException {
+
+		File file = org.eclipse.core.runtime.FileLocator.getBundleFileLocation(b).orElse(null);
+		if(file == null)
+			return;
+		if(file.isFile()) { // a bundle jar
+			paths.add(file.getAbsolutePath());
+			return;
+		}
+		/* A folder: a project in the workspace (development: the classes in bin or target/classes) or an unpacked bundle */
+		boolean dev = false;
+		for(String folder : new String[]{"bin", "target/classes"}) {
+			File dir = new File(file, folder);
+			if(dir.isDirectory()) {
+				paths.add(dir.getAbsolutePath());
+				dev = true;
+			}
+		}
+		if(dev)
+			return;
+		String header = b.getHeaders("").get(org.osgi.framework.Constants.BUNDLE_CLASSPATH);
+		if(header == null || header.isBlank())
+			header = ".";
+		for(String entry : header.split(",")) {
+			entry = entry.trim();
+			int semicolon = entry.indexOf(';');
+			if(semicolon >= 0)
+				entry = entry.substring(0, semicolon).trim();
+			File e = entry.equals(".") || entry.equals("/") ? file : new File(file, entry);
+			if(e.exists())
+				paths.add(e.getAbsolutePath());
+		}
 	}
 
 	// Adds .jar files in plugins folder, and subfolders, to the classpath: libraries first, then
