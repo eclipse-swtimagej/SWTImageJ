@@ -229,8 +229,17 @@ public class Compiler implements PlugIn, FilenameFilter {
 		return sb.toString();
 	}
 
-	// Adds .jar files in plugins folder, and subfolders, to the classpath
+	// Adds .jar files in plugins folder, and subfolders, to the classpath: libraries first, then
+	// plugin jars (names with "_"), so that plugins can be compiled against the API of other
+	// plugin jars (e.g. GPU_Plugins.jar)
 	void addJars(String path, StringBuffer sb) {
+
+		StringBuffer plugins = new StringBuffer();
+		addJars(path, sb, plugins);
+		sb.append(plugins);
+	}
+
+	private void addJars(String path, StringBuffer sb, StringBuffer plugins) {
 
 		String[] list = null;
 		File f = new File(path);
@@ -243,11 +252,12 @@ public class Compiler implements PlugIn, FilenameFilter {
 		for(int i = 0; i < list.length; i++) {
 			File f2 = new File(path + list[i]);
 			if(f2.isDirectory())
-				addJars(path + list[i], sb);
+				addJars(path + list[i], sb, plugins);
 			else if(list[i].endsWith(".jar") && (!list[i].contains("_") || isJarsFolder)) {
 				sb.append(File.pathSeparator + path + list[i]);
 				// IJ.log("javac classpath: "+path+list[i]);
-			}
+			} else if(list[i].endsWith(".jar"))
+				plugins.append(File.pathSeparator + path + list[i]);
 		}
 	}
 
