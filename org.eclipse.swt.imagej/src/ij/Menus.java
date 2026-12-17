@@ -32,6 +32,7 @@ import org.eclipse.swt.widgets.Shell;
 
 import ij.gui.ImageWindow;
 import ij.plugin.MacroInstaller;
+import ij.plugin.PendingPluginOperations;
 import ij.plugin.frame.swt.WindowSwt;
 import ij.process.ImageProcessor;
 import ij.util.StringSorter;
@@ -1173,15 +1174,20 @@ public class Menus {
 	 */
 	InputStream getConfigurationFile(String jar) {
 
-		try {
-			ZipFile jarFile = new ZipFile(jar);
+		/*
+		 * Read plugins.config into memory and close the jar: a stream of the ZipFile kept the jar open after
+		 * the menus were built, and Windows does not allow to replace or delete an open file (plugin updates).
+		 */
+		try (ZipFile jarFile = new ZipFile(jar)) {
 			Enumeration entries = jarFile.entries();
 			while(entries.hasMoreElements()) {
 				ZipEntry entry = (ZipEntry)entries.nextElement();
-				if(entry.getName().endsWith("plugins.config"))
-					return jarFile.getInputStream(entry);
+				if(entry.getName().endsWith("plugins.config")) {
+					try (InputStream in = jarFile.getInputStream(entry)) {
+						return new ByteArrayInputStream(in.readAllBytes());
+					}
+				}
 			}
-			jarFile.close();
 		} catch(Throwable e) {
 			IJ.log(jar + ": " + e);
 		}
@@ -1304,6 +1310,8 @@ public class Menus {
 	/** Returns a list of the plugins in the plugins menu. */
 	public static synchronized String[] getPlugins() {
 
+		/* Before the first scan: plugin updates and removals a plugin manager could not make while the jars were in use */
+		PendingPluginOperations.applyOnce(pluginsPath);
 		File f = pluginsPath != null ? new File(pluginsPath) : null;
 		if(f == null || (f != null && !f.isDirectory()))
 			return null;
