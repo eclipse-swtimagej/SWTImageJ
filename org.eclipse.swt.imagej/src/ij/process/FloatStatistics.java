@@ -89,6 +89,12 @@ public class FloatStatistics extends ImageStatistics {
 		}
 		binSize = (histMax-histMin)/nBins;
 
+		/*
+		 * The sums are of v - shift (shift: the minimum, a value in the data): the variance does
+		 * not depend on the shift, but values with a large offset (e.g. 1e9 plus small differences)
+		 * keep their precision (n * sum2 - sum * sum cancels otherwise).
+		 */
+		double shift = Double.isFinite(min) ? min : 0;
 		// Generate histogram
 		double scale = nBins/(histMax-histMin);
 		int index;
@@ -101,8 +107,8 @@ public class FloatStatistics extends ImageStatistics {
 					v = pixels[i];
 					if (v>=minThreshold && v<=maxThreshold && v>=histMin && v<=histMax) {
 						pixelCount++;
-						sum += v;
-						sum2 += v*v;
+						sum += v - shift;
+						sum2 += (v - shift) * (v - shift);
 						index = (int)(scale*(v-histMin));
 						if (index>=nBins)
 							index = nBins-1;
@@ -113,7 +119,7 @@ public class FloatStatistics extends ImageStatistics {
 			}
 		}
 		area = pixelCount*pw*ph;
-		mean = sum/pixelCount;
+		mean = shift + sum/pixelCount;
 		umean = mean;
 		calculateStdDev(pixelCount, sum, sum2);
 	}
@@ -137,7 +143,9 @@ public class FloatStatistics extends ImageStatistics {
 		float[] pixels = (float[])ip.getPixels();
 		byte[] mask = ip.getMaskArray();
 		int i, mi;
-		double v, v2, sum1=0.0, sum2=0.0, sum3=0.0, sum4=0.0, xsum=0.0, ysum=0.0;
+		double v, sum1 = 0.0, xsum=0.0, ysum=0.0;
+		/* The sums of v - c (c: the mean of getStatistics()), see getStatistics() */
+		double c = Double.isFinite(mean) ? mean : 0, d, d2, s1 = 0.0, s2 = 0.0, s3 = 0.0, s4 = 0.0;
 		for (int y=ry,my=0; y<(ry+rh); y++,my++) {
 			i = y*width + rx;
 			mi = my*rw;
@@ -145,11 +153,13 @@ public class FloatStatistics extends ImageStatistics {
 				if (mask==null || mask[mi++]!=0) {
 					v = pixels[i]+Double.MIN_VALUE;
 					if (v>=minThreshold && v<=maxThreshold) {
-						v2 = v*v;
 						sum1 += v;
-						sum2 += v2;
-						sum3 += v*v2;
-						sum4 += v2*v2;
+						d = v - c;
+						d2 = d * d;
+						s1 += d;
+						s2 += d2;
+						s3 += d * d2;
+						s4 += d2 * d2;
 						xsum += x*v;
 						ysum += y*v;
 					}
@@ -157,11 +167,12 @@ public class FloatStatistics extends ImageStatistics {
 				i++;
 			}
 		}
-	    double mean2 = mean*mean;
-	    double variance = sum2/pixelCount - mean2;
-	    double sDeviation = Math.sqrt(variance);
-	    skewness = ((sum3 - 3.0*mean*sum2)/pixelCount + 2.0*mean*mean2)/(variance*sDeviation);
-	    kurtosis = (((sum4 - 4.0*mean*sum3 + 6.0*mean2*sum2)/pixelCount - 3.0*mean2*mean2)/(variance*variance)-3.0);
+		/* As ImageJ's formulas, with the mean and the sums of v - c (the central moments do not depend on c) */
+		double m = s1 / pixelCount, m2 = m * m;
+		double variance = s2 / pixelCount - m2;
+		double sDeviation = Math.sqrt(variance);
+		skewness = ((s3 - 3.0 * m * s2) / pixelCount + 2.0 * m * m2) / (variance * sDeviation);
+		kurtosis = (((s4 - 4.0 * m * s3 + 6.0 * m2 * s2) / pixelCount - 3.0 * m2 * m2) / (variance * variance) - 3.0);
 		xCenterOfMass = xsum/sum1+0.5;
 		yCenterOfMass = ysum/sum1+0.5;
 		if (cal!=null) {

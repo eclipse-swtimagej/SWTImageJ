@@ -27,7 +27,7 @@ public interface ViewportProvider {
 	/**
 	 * The pixels of one channel for the region (x, y, w, h) of the image (in pixels of
 	 * the image), sampled to vw x vh pixels: a processor of the type of the image
-	 * (8, 16 or 32-bit). Returns null to sample the image itself.
+	 * (8, 16, 32 or 64-bit, RGB). Returns null to sample the image itself.
 	 *
 	 * @param c the channel (0-based)
 	 * @param z the slice (0-based)
@@ -43,8 +43,8 @@ public interface ViewportProvider {
 	 * the image) from the finest pixels the provider has without waiting, as {value, x, y,
 	 * detail}: x and y in pixels of the full resolution, detail the samples per image pixel
 	 * of the pixels the value is from (e.g. getMaxDetail() for the full resolution). The
-	 * value is the raw pixel value (8 or 16-bit), the float value (32-bit) or the RGB value
-	 * as an int. Null if the provider has no such value (the image is used).
+	 * value is the raw pixel value (8 or 16-bit), the float value (32-bit), the double value
+	 * (64-bit) or the RGB value as an int. Null if the provider has no such value (the image is used).
 	 */
 	default double[] getPixelValue(int c, int z, int t, double x, double y) {
 

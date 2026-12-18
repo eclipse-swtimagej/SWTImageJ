@@ -523,8 +523,8 @@ class PlugInExecuter implements Runnable {
 			else if(thePlugIn instanceof PlugInFilter)
 				new PlugInFilterRunner(thePlugIn, className, "");
 		} catch(ClassNotFoundException e) {
-			if(className.indexOf('_') != -1)
-				IJ.error("Plugin or class not found: \"" + className + "\"\n(" + e + ")");
+			/* Also for names without "_": otherwise a plugin that is not found does nothing at all */
+			IJ.error("Plugin or class not found: \"" + className + "\"\n(" + e + ")\nPlugins folder: " + Menus.getPlugInsPath());
 		} catch(NoClassDefFoundError e) {
 			String err = e.getMessage();
 			if(IJ.debugMode)
@@ -546,13 +546,16 @@ class PlugInExecuter implements Runnable {
 					runCompiledPlugin(className2);
 				return;
 			}
-			if(className.indexOf('_') != -1)
-				IJ.error("Plugin or class not found: \"" + className + "\"\n(" + e + ")");
+			/* A class used by the plugin is missing (e.g. a library that is not on the classpath) */
+			IJ.handleException(e);
 		} catch(Exception e) {
 			// IJ.error(""+e);
 			IJ.handleException(e); // Marcel Boeglin 2013.09.01
 			// Logger.getLogger(getClass().getName()).log(Level.SEVERE, null, e); //IDE
 			// output
+		} catch(LinkageError e) {
+			/* E.g. a native library or a static initializer of the plugin that fails */
+			IJ.handleException(e);
 		}
 	}
 }

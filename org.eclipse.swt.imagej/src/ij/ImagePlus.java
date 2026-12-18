@@ -3971,6 +3971,9 @@ public class ImagePlus implements ImageObserver, Measurements, Cloneable {
 			case GRAY32:
 				s += ", value=" + ((int)value == value ? IJ.d2s(value, 0) + ".0" : IJ.d2s(value, 4, 7));
 				break;
+			case GRAY64: // as getValueAsString(): up to 17 significant digits
+				s += ", value=" + ((int)value == value ? IJ.d2s(value, 0) + ".0" : IJ.d2s(value, 4, 17));
+				break;
 			case COLOR_RGB:
 				int c = (int)value;
 				int r = (c >> 16) & 255, g = (c >> 8) & 255, b = c & 255;

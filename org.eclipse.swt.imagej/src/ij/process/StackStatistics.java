@@ -120,6 +120,8 @@ public class StackStatistics extends ImageStatistics {
 			histMin = min;
 			histMax = max;
 		}
+		/* The sums of v - shift (shift: the minimum), as in FloatStatistics: precise with a large offset */
+		double shift = Double.isFinite(min) ? min : 0;
 		// Generate histogram
 		double scale = nBins / (histMax - histMin);
 		pixelCount = 0;
@@ -137,8 +139,8 @@ public class StackStatistics extends ImageStatistics {
 						v = ip.getPixelValue(x, y);
 						if(v >= minThreshold && v <= maxThreshold && v >= histMin && v <= histMax) {
 							longPixelCount++;
-							sum += v;
-							sum2 += v * v;
+							sum += v - shift;
+							sum2 += (v - shift) * (v - shift);
 							index = (int)(scale * (v - histMin));
 							if(index >= nBins)
 								index = nBins - 1;
@@ -151,7 +153,7 @@ public class StackStatistics extends ImageStatistics {
 		}
 		pixelCount = (int)longPixelCount;
 		area = longPixelCount * pw * ph;
-		mean = sum / longPixelCount;
+		mean = shift + sum / longPixelCount;
 		calculateStdDev(longPixelCount, sum, sum2);
 		histMin = cal.getRawValue(histMin);
 		histMax = cal.getRawValue(histMax);
