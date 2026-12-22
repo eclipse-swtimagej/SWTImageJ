@@ -148,11 +148,13 @@ public class Zoom implements PlugIn {
 		if(arg.equals("in")) {
 			waitUntilActivated(imp);
 			Display dis = Display.getDefault();
+			/* Smooth view: animated, not in macros */
+			boolean animate = !IJ.isMacro();
 			dis.syncExec(new Runnable() {
 
 				public void run() {
 
-					ic.zoomIn(x, y);
+					ic.zoomStep(x, y, true, animate);
 				}
 			});
 			/*
@@ -165,11 +167,13 @@ public class Zoom implements PlugIn {
 		} else if(arg.equals("out")) {
 			waitUntilActivated(imp);
 			Display dis = Display.getDefault();
+			/* Smooth view: animated, not in macros */
+			boolean animate = !IJ.isMacro();
 			dis.syncExec(new Runnable() {
 
 				public void run() {
 
-					ic.zoomOut(x, y);
+					ic.zoomStep(x, y, false, animate);
 				}
 			});
 			/*

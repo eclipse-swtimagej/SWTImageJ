@@ -143,6 +143,7 @@ public class ImageCanvas extends Canvas implements MouseListener, MouseWheelList
 	private String viewportGeometry;
 	private long viewportGeometryChanged;
 	private final Runnable viewportRefine = () -> {
+		/* Not the device image of the smooth view: always made at full resolution (see requestDeviceImage()) */
 		if(!isDisposed())
 			redraw();
 	};
@@ -210,6 +211,26 @@ public class ImageCanvas extends Canvas implements MouseListener, MouseWheelList
 	 */
 	public static final String HIDPI_AWARE_KEY = "canvas.hidpiAware";
 	public static boolean hiDpiAwareRendering = Prefs.get(HIDPI_AWARE_KEY, DPIUtil.getDeviceZoom() > 100);
+	public static final String SMOOTH_ZOOM_KEY = "canvas.smoothZoom";
+	/**
+	 * Smooth zoom and scrolling (Edit>Options>Appearance, see SmoothView): the view moves by
+	 * fractions of an image pixel, trackpad scrolling, pinch and continuous zoom around the
+	 * cursor, animated zoom steps.
+	 */
+	public static boolean smoothZoom = Prefs.get(SMOOTH_ZOOM_KEY, false);
+	SmoothView smoothView;
+	/*
+	 * The smooth view: the fraction of an image pixel of the view origin (srcRect.x + fractionX).
+	 * Valid only for the srcRect position and magnification it was set for, so that every other
+	 * change of the view (the hand tool, plugins, ImageJ zooming) resets it.
+	 */
+	private double fractionX, fractionY;
+	private int fractionBaseX = Integer.MIN_VALUE, fractionBaseY;
+	private double fractionBaseMag;
+	private int fractionBaseWidth, fractionBaseHeight;
+	/* While painting the fraction is a translation of the graphics (also for code that uses srcRect) */
+	private boolean paintingShifted;
+	private double scrollStartViewX, scrollStartViewY;
 	public int dstWidth;
 	public int dstHeight;
 	protected int xMouseStart;
@@ -334,6 +355,8 @@ public class ImageCanvas extends Canvas implements MouseListener, MouseWheelList
 		ij = IJ.getInstance();
 		addKeyListener(ij);// by ImageJ?
 		addMouseListener(this);
+		/* Before the wheel listener of the canvas: handled events stop there */
+		SmoothView.installWheel(this);
 		addMouseWheelListener(this);
 		// addDragDetectListener(this);
 		addMouseMoveListener(this);
@@ -688,6 +711,9 @@ public class ImageCanvas extends Canvas implements MouseListener, MouseWheelList
 			if(imageUpdated) {
 				imageUpdated = false;
 				disposeViewportImage();
+				/* The pixels of the device image are read again (the display image can be the same object) */
+				deviceSource = null;
+				invalidateDeviceImage();
 				viewportContentChanged = true;
 				if(img != null) {
 					img.dispose();
@@ -707,7 +733,51 @@ public class ImageCanvas extends Canvas implements MouseListener, MouseWheelList
 			/* The size of the image on the screen (fit to parent: the canvas, anisotropic) */
 			int dw = fitToParent ? width : (int)(srcRect.width * magnification + 0.5);
 			int dh = fitToParent ? height : (int)(srcRect.height * magnification + 0.5);
-			img = viewport ? getViewportImage(dw, dh) : getDisplaySwtImage();
+			/*
+			 * Smooth view: the fraction of a pixel of the view origin moves the image, the overlays and
+			 * the selection by whole screen pixels (a translation, also for code that uses srcRect); the
+			 * coordinate methods leave it out while painting. Not for plots (no fraction there).
+			 */
+			double fracX = fitToParent ? 0 : fractionX(), fracY = fitToParent ? 0 : fractionY();
+			int shiftX = (int)Math.round(fracX * magnification);
+			int shiftY = (int)Math.round(fracY * magnification);
+			boolean shifted = fracX != 0 || fracY != 0;
+			/*
+			 * Retina, the smooth view moving slowly or at rest: drawn from the device image (an
+			 * image of the device pixels, half points). It is made in the background
+			 * (requestDeviceImage()), till then by whole points.
+			 */
+			boolean deviceWanted = !fitToParent && smoothFine && smoothDeviceScale() > 1;
+			boolean device = deviceWanted && shifted && deviceCacheCovers(0);
+			devicePainted = device;
+			if(deviceWanted && !deviceBuilding && !deviceCacheCovers(deviceMargin() / 3))
+				requestDeviceImage(viewport);
+			/* The visible region of a large image, shifted: one more pixel (if there is one) fills the right and the bottom edge */
+			int vdw = dw, vdh = dh;
+			if(device) {
+				/* img: not needed */
+			} else if(viewport && (shifted || smoothAllowed())) {
+				/*
+				 * Smooth view: always one pixel more and sampled with the same size (only the place
+				 * on the screen follows the fraction), else the size would change from frame to
+				 * frame and the margin image of the scrolling (getMarginImage()) be made again each
+				 * time (with a pyramid: its tiles read again)
+				 */
+				int w0 = srcRect.width, h0 = srcRect.height;
+				srcRect.width = Math.min(w0 + 1, imageWidth - srcRect.x);
+				srcRect.height = Math.min(h0 + 1, imageHeight - srcRect.y);
+				vdw = shiftedSize(srcRect.width, fractionX(), shiftX);
+				vdh = shiftedSize(srcRect.height, fractionY(), shiftY);
+				int sampleW = smoothAllowed() ? (int)Math.ceil(srcRect.width * magnification) : vdw;
+				int sampleH = smoothAllowed() ? (int)Math.ceil(srcRect.height * magnification) : vdh;
+				try {
+					img = getViewportImage(sampleW, sampleH);
+				} finally {
+					srcRect.width = w0;
+					srcRect.height = h0;
+				}
+			} else
+				img = viewport ? getViewportImage(dw, dh) : getDisplaySwtImage();
 			/*
 			 * After the image: PlotCanvas creates its high-resolution image in getDisplaySwtImage()
 			 * (the previous one was disposed above when the plot changed), the scale belongs to it.
@@ -733,24 +803,29 @@ public class ImageCanvas extends Canvas implements MouseListener, MouseWheelList
 			SWTGraphics2D g = new SWTGraphics2D(gc);
 			setInterpolation(g, Prefs.interpolateScaledImages);
 			// setInterpolation(gc, Prefs.interpolateScaledImages);
-			if(img != null) {
+			try {
+			if(img != null || device) {
 				/*
 				 * displayImageScale > 1 means 'img' is a higher-resolution rendering of the
 				 * same content covering the same srcRect (see PlotCanvas.getDisplaySwtImage()):
 				 * the source rect must be scaled up to match its actual pixel dimensions, while
 				 * the destination rect stays the same logical size.
 				 */
-				if(viewport) {
+				if(device && drawDeviceImage(gc)) {
+					/* Drawn by device pixels */
+				} else if(img == null) {
+					/* Nothing to draw */
+				} else if(viewport) {
 					/* The viewport image is the visible region: drawn whole to its size on the screen */
 					Rectangle b = img.getBounds();
 					if(viewportSource != null)
 						/* While scrolling: the visible part of an image with a margin (see getMarginImage()) */
-						gc.drawImage(img, viewportSource.x, viewportSource.y, viewportSource.width, viewportSource.height, 0, 0, dw, dh);
-					else if(b.width == dw && b.height == dh)
+						gc.drawImage(img, viewportSource.x, viewportSource.y, viewportSource.width, viewportSource.height, -shiftX, -shiftY, vdw, vdh);
+					else if(b.width == vdw && b.height == vdh)
 						/* Windows, Linux with a monitor zoom: sampled for each device pixel, drawn 1:1 */
-						gc.drawImage(img, 0, 0);
+						gc.drawImage(img, -shiftX, -shiftY);
 					else
-						gc.drawImage(img, 0, 0, b.width, b.height, 0, 0, dw, dh);
+						gc.drawImage(img, 0, 0, b.width, b.height, -shiftX, -shiftY, vdw, vdh);
 				} else {
 					int sx = (int)Math.round(srcRect.x * displayImageScale);
 					int sy = (int)Math.round(srcRect.y * displayImageScale);
@@ -759,11 +834,24 @@ public class ImageCanvas extends Canvas implements MouseListener, MouseWheelList
 					if(fitToParent) {
 						gc.drawImage(img, sx, sy, sw, sh, 0, 0, width, height);
 					}
+					/* Shifted: one more pixel (if there is one) fills the right and the bottom edge */
+					else if(shifted) {
+						int w1 = Math.min(srcRect.width + 1, imageWidth - srcRect.x);
+						int h1 = Math.min(srcRect.height + 1, imageHeight - srcRect.y);
+						gc.drawImage(img, sx, sy, w1, h1, -shiftX, -shiftY, shiftedSize(w1, fractionX(), shiftX), shiftedSize(h1, fractionY(), shiftY));
+					}
 					/* Isotropic rendering of the image (as in ImageJ by default)! */
 					else {
 						gc.drawImage(img, sx, sy, sw, sh, 0, 0, (int)(srcRect.width * magnification + 0.5), (int)(srcRect.height * magnification + 0.5));
 					}
 				}
+			}
+			/* The overlays and the selection: a translation (also for code that uses srcRect) */
+			if(shifted) {
+				/* With the device pixels by half points, else by the whole points the image was drawn with */
+				double tx = device ? fracX * magnification : shiftX, ty = device ? fracY * magnification : shiftY;
+				g.setTransform(java.awt.geom.AffineTransform.getTranslateInstance(-tx, -ty));
+				paintingShifted = true;
 			}
 			if(overlay != null)
 				drawOverlay(overlay, g);
@@ -774,6 +862,12 @@ public class ImageCanvas extends Canvas implements MouseListener, MouseWheelList
 				drawRoi(roi, g);
 			} else if(roi != null)
 				drawRoi(roi, g);
+			} finally {
+				if(shifted) {
+					paintingShifted = false;
+					g.setTransform(null);
+				}
+			}
 			navigatorBounds = null;
 			if(fitToParent == false) {
 				if(srcRect.width < imageWidth || srcRect.height < imageHeight) {
@@ -1075,20 +1169,46 @@ public class ImageCanvas extends Canvas implements MouseListener, MouseWheelList
 		 * device pixel (a quarter of the pixels on a Retina screen), the full resolution follows
 		 * when it rests (see isViewportMoving())
 		 */
-		if(moving && scale > 1 && (srcRect.width > dw || srcRect.height > dh)) {
+		/* Zoomed in: up to the detail of a viewport provider (e.g. a pyramid), else the pixels of the region */
+		double detail = getViewportDetail();
+		if(moving && coarseWhileMoving(dw, dh, scale, detail)) {
 			scale = 1;
 			refineViewportLater();
 		}
-		/* Zoomed in: up to the detail of a viewport provider (e.g. a pyramid), else the pixels of the region */
-		double detail = getViewportDetail();
 		int vw = Math.max(1, (int)Math.min(Math.ceil(srcRect.width * detail), dw * scale));
 		int vh = Math.max(1, (int)Math.min(Math.ceil(srcRect.height * detail), dh * scale));
 		boolean maximum = useViewportMaximum(moving);
 		String content = (maximum ? "max " : "") + getViewportContentKey(ip);
+		String base = (maximum ? "max " : "") + getViewportContentKey(ip, false);
 		boolean contentUnchanged = !viewportContentChanged && content.equals(viewportContent);
+		/* Only new tiles of a provider: the margin image is still used while they are made into a new one (getMarginImage()) */
+		boolean newTiles = !viewportContentChanged && !contentUnchanged && base.equals(viewportContentBase);
 		viewportContent = content;
+		viewportContentBase = base;
 		viewportContentChanged = false;
-		if(moving && contentUnchanged) {
+		/*
+		 * The first step of a move (not yet "moving"): the margin image prepared at rest
+		 * (prepareRestMargin()) if it fits, else the exact image of the new place would be made
+		 * here (the move would start late)
+		 */
+		if(!moving && (contentUnchanged || newTiles) && preparedImage != null) {
+			boolean coarse = coarseWhileMoving(dw, dh, scale, detail);
+			int mvw = coarse ? Math.max(1, (int)Math.min(Math.ceil(srcRect.width * detail), dw)) : vw;
+			int mvh = coarse ? Math.max(1, (int)Math.min(Math.ceil(srcRect.height * detail), dh)) : vh;
+			boolean mmax = viewportMaximum && (long)srcRect.width * srcRect.height <= MAXIMUM_MOVING_PIXELS;
+			String mcontent = (mmax ? "max " : "") + getViewportContentKey(ip);
+			String mkey = "margin " + srcRect.width + "x" + srcRect.height + " " + mvw + "x" + mvh + " " + mcontent;
+			/* Moved: the current image is not of this place (new tiles at the same place are not a move) */
+			boolean moved = viewportKey == null || !viewportKey.startsWith(srcRect + " " + vw + "x" + vh + " ");
+			if(moved && preparedKey != null && (mkey.equals(preparedKey) || newTilesOnly(preparedKey, mkey)) && contains(preparedRegion, srcRect)) {
+				Image margin = getMarginImage(ip, mvw, mvh, mmax, mcontent);
+				if(margin != null) {
+					refineViewportLater();
+					return margin;
+				}
+			}
+		}
+		if(moving && (contentUnchanged || newTiles)) {
 			Image margin = getMarginImage(ip, vw, vh, maximum, content);
 			if(margin != null) {
 				refineViewportLater();
@@ -1096,13 +1216,192 @@ public class ImageCanvas extends Canvas implements MouseListener, MouseWheelList
 			}
 		}
 		String key = srcRect + " " + vw + "x" + vh + " " + content;
-		if(viewportImage != null && !viewportImage.isDisposed() && key.equals(viewportKey))
+		if(viewportImage != null && !viewportImage.isDisposed() && key.equals(viewportKey)) {
+			/* At rest with newer tiles than the prepared margin image: prepared again (it would show older ones) */
+			if(!moving)
+				prepareRestMargin(ip, dw, dh, scale, detail);
 			return viewportImage;
+		}
+		/* Only new tiles of a provider for the same view: the image of the older ones till the new one is made in the background */
+		if(viewportImage != null && !viewportImage.isDisposed() && viewportKey != null && newTilesOnly(viewportKey, key)) {
+			if(!fullBuilding)
+				prepareFullImage(ip, vw, vh, maximum, key);
+			return viewportImage;
+		}
+		/*
+		 * At rest after a move: the margin image of the move (it covers the view) till the exact
+		 * image is made in the background (else the next move could only start after it)
+		 */
+		if(!moving && viewportImage != null && !viewportImage.isDisposed() && viewportKey != null && viewportKey.startsWith("margin ") && contains(marginRegion, srcRect)) {
+			boolean coarse = coarseWhileMoving(dw, dh, getViewportScale(), detail);
+			int mvw = coarse ? Math.max(1, (int)Math.min(Math.ceil(srcRect.width * detail), dw)) : vw;
+			int mvh = coarse ? Math.max(1, (int)Math.min(Math.ceil(srcRect.height * detail), dh)) : vh;
+			String geometry = "margin " + srcRect.width + "x" + srcRect.height + " " + mvw + "x" + mvh + " ";
+			boolean mmax = viewportMaximum && (long)srcRect.width * srcRect.height <= MAXIMUM_MOVING_PIXELS;
+			String mcontent = (mmax ? "max " : "") + getViewportContentKey(ip);
+			if(viewportKey.startsWith(geometry) && (viewportKey.equals(geometry + mcontent) || newTilesOnly(viewportKey.substring(geometry.length()), mcontent))) {
+				Image margin = getMarginImage(ip, mvw, mvh, mmax, mcontent);
+				if(margin != null) {
+					if(!fullBuilding)
+						prepareFullImage(ip, vw, vh, maximum, key);
+					return margin;
+				}
+			}
+		}
 		disposeViewportImage();
 		ImageProcessor vp = sampleViewport(ip, srcRect, vw, vh, maximum);
 		viewportImage = vp.createSwtImage();
 		viewportKey = key;
+		if(!moving)
+			prepareRestMargin(ip, dw, dh, scale, detail);
 		return viewportImage;
+	}
+
+	/*
+	 * While the view moves one sample per point (not per device pixel): zoomed out, or with the
+	 * finer levels of a provider (a pyramid; a fast move would else wait for the next margin image)
+	 */
+	private boolean coarseWhileMoving(int dw, int dh, int scale, double detail) {
+
+		return scale > 1 && (srcRect.width > dw || srcRect.height > dh || detail > 1);
+	}
+
+	/* The version of the provider in a key of the viewport image (see getViewportContentKey()), -1 if none */
+	private static long tileVersion(String key) {
+
+		java.util.regex.Matcher m = java.util.regex.Pattern.compile(" p\\d+\\.(\\d+) ").matcher(key);
+		return m.find() ? Long.parseLong(m.group(1)) : -1;
+	}
+
+	private static boolean contains(Rectangle m, Rectangle r) {
+
+		return m != null && r.x >= m.x && r.y >= m.y && r.x + r.width <= m.x + m.width && r.y + r.height <= m.y + m.height;
+	}
+
+	private boolean fullBuilding;
+
+	/* The image of the view (srcRect sampled to vw x vh) made in a thread, in place of the current one if the view is still the same */
+	private void prepareFullImage(ImageProcessor ip, int vw, int vh, boolean maximum, String key) {
+
+		Rectangle r = new Rectangle(srcRect.x, srcRect.y, srcRect.width, srcRect.height);
+		int generation = marginGeneration;
+		Display display = getDisplay();
+		fullBuilding = true;
+		Thread thread = new Thread(() -> {
+			Image image = makeImage(display, ip, r, vw, vh, maximum);
+			if(display.isDisposed()) {
+				if(image != null)
+					image.dispose();
+				return;
+			}
+			display.asyncExec(() -> {
+				fullBuilding = false;
+				String current = viewportKey;
+				/* Or in place of the margin image at rest, at the same place (the view has not moved since) */
+				boolean rest = current != null && current.startsWith("margin ") && srcRect.equals(r) && contains(marginRegion, r)
+						&& System.nanoTime() - viewportGeometryChanged >= MOVE_NANOS && tileVersion(key) >= tileVersion(current);
+				if(image == null || isDisposed() || generation != marginGeneration || current == null
+						|| !(rest || current.equals(key) || newTilesOnly(current, key) && tileVersion(key) >= tileVersion(current))) {
+					if(image != null)
+						image.dispose();
+					return;
+				}
+				if(viewportImage != null && !viewportImage.isDisposed())
+					viewportImage.dispose();
+				viewportImage = image;
+				viewportKey = key;
+				if(rest) {
+					/* No longer the margin image of a move (the next move makes or takes a new one) */
+					marginRegion = null;
+					viewportSource = null;
+				}
+				redraw();
+			});
+		}, "Viewport image");
+		thread.setDaemon(true);
+		thread.start();
+	}
+
+	/*
+	 * The margin image prepared at rest (in the background) for the first steps of the next
+	 * move, see getViewportImage(), getMarginImage()
+	 */
+	private Image preparedImage;
+	private Rectangle preparedRegion;
+	private String preparedKey;
+	private boolean preparing;
+
+	/* At rest: the margin image of a move (the samples of a move) made in a thread */
+	private void prepareRestMargin(ImageProcessor ip, int dw, int dh, int scale, double detail) {
+
+		boolean coarse = coarseWhileMoving(dw, dh, scale, detail);
+		int mvw = coarse ? Math.max(1, (int)Math.min(Math.ceil(srcRect.width * detail), dw)) : Math.max(1, (int)Math.min(Math.ceil(srcRect.width * detail), dw * scale));
+		int mvh = coarse ? Math.max(1, (int)Math.min(Math.ceil(srcRect.height * detail), dh)) : Math.max(1, (int)Math.min(Math.ceil(srcRect.height * detail), dh * scale));
+		boolean mmax = viewportMaximum && (long)srcRect.width * srcRect.height <= MAXIMUM_MOVING_PIXELS;
+		String key = "margin " + srcRect.width + "x" + srcRect.height + " " + mvw + "x" + mvh + " " + (mmax ? "max " : "") + getViewportContentKey(ip);
+		int mx = (int)Math.ceil(srcRect.width * VIEWPORT_MARGIN), my = (int)Math.ceil(srcRect.height * VIEWPORT_MARGIN);
+		Rectangle m = marginRegion(mx, my);
+		int mw = Math.max(mvw, (int)Math.round(m.width * (double)mvw / srcRect.width));
+		int mh = Math.max(mvh, (int)Math.round(m.height * (double)mvh / srcRect.height));
+		if(preparing || mw == mvw && mh == mvh || key.equals(preparedKey) && m.equals(preparedRegion))
+			return;
+		Display display = getDisplay();
+		preparing = true;
+		Thread thread = new Thread(() -> {
+			Image image = makeImage(display, ip, m, mw, mh, mmax);
+			if(display.isDisposed()) {
+				if(image != null)
+					image.dispose();
+				return;
+			}
+			display.asyncExec(() -> {
+				preparing = false;
+				if(image == null || isDisposed()) {
+					if(image != null)
+						image.dispose();
+					return;
+				}
+				disposePreparedImage();
+				preparedImage = image;
+				preparedRegion = m;
+				preparedKey = key;
+			});
+		}, "Viewport margin");
+		thread.setDaemon(true);
+		thread.start();
+	}
+
+	private void disposePreparedImage() {
+
+		if(preparedImage != null && !preparedImage.isDisposed())
+			preparedImage.dispose();
+		preparedImage = null;
+		preparedRegion = null;
+		preparedKey = null;
+	}
+
+	/*
+	 * In a thread: the region m sampled to mw x mh (as getMarginImage()) as an SWT image (they
+	 * can be made in any thread), prepared for drawing (macOS: else the first drawing takes
+	 * longer). Null if it fails.
+	 */
+	private Image makeImage(Display display, ImageProcessor ip, Rectangle m, int mw, int mh, boolean maximum) {
+
+		Image image = null;
+		try {
+			ImageData data = sampleViewport(ip, m, mw, mh, maximum).createSwtImageData();
+			image = new Image(display, data);
+			Image tiny = new Image(display, 1, 1);
+			GC warm = new GC(tiny);
+			warm.drawImage(image, 0, 0, data.width, data.height, 0, 0, 1, 1);
+			warm.dispose();
+			tiny.dispose();
+			return image;
+		} catch(Throwable e) {
+			if(image != null && !image.isDisposed())
+				image.dispose();
+			return null;
+		}
 	}
 
 	/**
@@ -1115,9 +1414,18 @@ public class ImageCanvas extends Canvas implements MouseListener, MouseWheelList
 
 		if(!IJ.isMacOSX() || isDisposed())
 			return 1;
-		int zoom = getMonitor() != null ? getMonitor().getZoom() : DPIUtil.getDeviceZoom();
-		return zoom >= 200 ? 2 : 1;
+		/* The monitor is asked at most every half second (it takes some time, called for each frame) */
+		long now = System.nanoTime();
+		if(viewportScaleTime == 0 || now - viewportScaleTime > 500_000_000L) {
+			int zoom = getMonitor() != null ? getMonitor().getZoom() : DPIUtil.getDeviceZoom();
+			viewportScaleValue = zoom >= 200 ? 2 : 1;
+			viewportScaleTime = now;
+		}
+		return viewportScaleValue;
 	}
+
+	private int viewportScaleValue = 1;
+	private long viewportScaleTime;
 
 	/**
 	 * Windows and Linux with a monitor zoom other than 100 % (e.g. 150 %, 200 %, GDK_SCALE=2):
@@ -1206,24 +1514,49 @@ public class ImageCanvas extends Canvas implements MouseListener, MouseWheelList
 	 */
 	private Image getMarginImage(ImageProcessor ip, int vw, int vh, boolean maximum, String content) {
 
-		String key = "margin " + srcRect.width + "x" + srcRect.height + " " + vw + "x" + vh + " " + content;
+		String geometry = "margin " + srcRect.width + "x" + srcRect.height + " " + vw + "x" + vh + " ";
+		String key = geometry + content;
 		Rectangle m = marginRegion;
 		boolean inside = m != null && srcRect.x >= m.x && srcRect.y >= m.y && srcRect.x + srcRect.width <= m.x + m.width && srcRect.y + srcRect.height <= m.y + m.height;
-		if(!(inside && key.equals(viewportKey) && viewportImage != null && !viewportImage.isDisposed())) {
-			int mx = (int)Math.ceil(srcRect.width * VIEWPORT_MARGIN), my = (int)Math.ceil(srcRect.height * VIEWPORT_MARGIN);
-			int x0 = Math.max(0, srcRect.x - mx), y0 = Math.max(0, srcRect.y - my);
-			int x1 = Math.min(imageWidth, srcRect.x + srcRect.width + mx), y1 = Math.min(imageHeight, srcRect.y + srcRect.height + my);
+		int mx = (int)Math.ceil(srcRect.width * VIEWPORT_MARGIN), my = (int)Math.ceil(srcRect.height * VIEWPORT_MARGIN);
+		boolean valid = inside && viewportImage != null && !viewportImage.isDisposed() && viewportKey != null;
+		if(valid && !key.equals(viewportKey) && viewportKey.startsWith(geometry) && newTilesOnly(viewportKey.substring(geometry.length()), content)) {
+			/* New tiles of a provider (see getViewportImage()): the image of the older ones till the new one is there */
+			if(!marginBuilding)
+				prepareMarginImage(ip, marginRegion(mx, my), vw, vh, maximum, geometry, key);
+		} else if(!(valid && key.equals(viewportKey)) && preparedImage != null && !preparedImage.isDisposed() && preparedKey != null
+				&& (key.equals(preparedKey) || newTilesOnly(preparedKey, key)) && contains(preparedRegion, srcRect)) {
+			/* Prepared at rest (prepareRestMargin()), also with older tiles (the newer follow in the background, see above) */
+			disposeViewportImage();
+			viewportImage = preparedImage;
+			viewportKey = preparedKey;
+			marginRegion = m = preparedRegion;
+			preparedImage = null;
+			preparedRegion = null;
+			preparedKey = null;
+		} else if(!(valid && key.equals(viewportKey))) {
+			m = marginRegion(mx, my);
 			/* The samples of the margin region with the steps of the view */
-			int mw = Math.max(vw, (int)Math.round((x1 - x0) * (double)vw / srcRect.width));
-			int mh = Math.max(vh, (int)Math.round((y1 - y0) * (double)vh / srcRect.height));
+			int mw = Math.max(vw, (int)Math.round(m.width * (double)vw / srcRect.width));
+			int mh = Math.max(vh, (int)Math.round(m.height * (double)vh / srcRect.height));
 			if(mw == vw && mh == vh)
 				return null;
-			m = new Rectangle(x0, y0, x1 - x0, y1 - y0);
 			disposeViewportImage();
 			ImageProcessor vp = sampleViewport(ip, m, mw, mh, maximum);
 			viewportImage = vp.createSwtImage();
 			viewportKey = key;
 			marginRegion = m;
+		} else if(!marginBuilding) {
+			/*
+			 * Near the edge of the margin (less than half of it left where the image goes on): the
+			 * next margin region (around the view) is made in the background, it replaces this one
+			 * before the view reaches the edge (else that frame would wait for it, with a pyramid
+			 * for its tiles)
+			 */
+			boolean near = srcRect.x - m.x < mx / 2 && m.x > 0 || m.x + m.width - srcRect.x - srcRect.width < mx / 2 && m.x + m.width < imageWidth
+					|| srcRect.y - m.y < my / 2 && m.y > 0 || m.y + m.height - srcRect.y - srcRect.height < my / 2 && m.y + m.height < imageHeight;
+			if(near)
+				prepareMarginImage(ip, marginRegion(mx, my), vw, vh, maximum, geometry, key);
 		}
 		Rectangle b = viewportImage.getBounds();
 		int sx = (int)Math.round((srcRect.x - m.x) * (double)b.width / m.width);
@@ -1232,6 +1565,71 @@ public class ImageCanvas extends Canvas implements MouseListener, MouseWheelList
 		sy = Math.max(0, Math.min(b.height - vh, sy));
 		viewportSource = new Rectangle(sx, sy, vw, vh);
 		return viewportImage;
+	}
+
+	/* Two content keys of the viewport image that only differ by the version of the provider (new tiles) */
+	private boolean newTilesOnly(String older, String newer) {
+
+		java.util.function.UnaryOperator<String> strip = k -> k.replaceFirst("( p\\d+)\\.\\d+ ", "$1 ");
+		return !older.equals(newer) && strip.apply(older).equals(strip.apply(newer));
+	}
+
+	/* The region of the view with the margin mx, my on each side (within the image) */
+	private Rectangle marginRegion(int mx, int my) {
+
+		int x0 = Math.max(0, srcRect.x - mx), y0 = Math.max(0, srcRect.y - my);
+		int x1 = Math.min(imageWidth, srcRect.x + srcRect.width + mx), y1 = Math.min(imageHeight, srcRect.y + srcRect.height + my);
+		return new Rectangle(x0, y0, x1 - x0, y1 - y0);
+	}
+
+	private String viewportContentBase;
+
+	/* A margin image being made in the background; marginGeneration: a new viewport image invalidates it */
+	private boolean marginBuilding;
+	private int marginGeneration;
+
+	/*
+	 * Makes the margin image of the region m in a thread (sampled as getMarginImage() does) and
+	 * puts it in place of the current one when it is there, if the view size (geometry: the
+	 * start of the key) and the content are still the same (or only the tiles of a provider are
+	 * newer) and the view is inside it.
+	 */
+	private void prepareMarginImage(ImageProcessor ip, Rectangle m, int vw, int vh, boolean maximum, String geometry, String key) {
+
+		int mw = Math.max(vw, (int)Math.round(m.width * (double)vw / srcRect.width));
+		int mh = Math.max(vh, (int)Math.round(m.height * (double)vh / srcRect.height));
+		int generation = marginGeneration;
+		Display display = getDisplay();
+		marginBuilding = true;
+		Thread thread = new Thread(() -> {
+			Image result = makeImage(display, ip, m, mw, mh, maximum);
+			if(display.isDisposed()) {
+				if(result != null)
+					result.dispose();
+				return;
+			}
+			display.asyncExec(() -> {
+				marginBuilding = false;
+				boolean inside = srcRect.x >= m.x && srcRect.y >= m.y && srcRect.x + srcRect.width <= m.x + m.width && srcRect.y + srcRect.height <= m.y + m.height;
+				/* The same view size and content (or only newer tiles than the current image) */
+				String current = viewportKey;
+				/* Not older tiles than the current image (it would get coarser again: a flicker) */
+				boolean same = current != null && (key.equals(current) || current.startsWith(geometry)
+						&& newTilesOnly(current.substring(geometry.length()), key.substring(geometry.length())) && tileVersion(key) >= tileVersion(current));
+				if(result == null || isDisposed() || generation != marginGeneration || !same || !inside) {
+					if(result != null)
+						result.dispose();
+					return;
+				}
+				if(viewportImage != null && !viewportImage.isDisposed())
+					viewportImage.dispose();
+				viewportImage = result;
+				viewportKey = key;
+				marginRegion = m;
+			});
+		}, "Viewport margin");
+		thread.setDaemon(true);
+		thread.start();
 	}
 
 	/*
@@ -1252,12 +1650,18 @@ public class ImageCanvas extends Canvas implements MouseListener, MouseWheelList
 	/* The content of the viewport image: the pixels, for a composite also its display state, the version of a provider */
 	private String getViewportContentKey(ImageProcessor ip) {
 
+		return getViewportContentKey(ip, true);
+	}
+
+	/* version false: without the version of a provider (new tiles of a pyramid, the rest the same) */
+	private String getViewportContentKey(ImageProcessor ip, boolean version) {
+
 		String key = Integer.toString(System.identityHashCode(ip.getPixels()));
 		if(imp instanceof CompositeImage)
 			key += " v" + ((CompositeImage)imp).getDisplayVersion();
 		ViewportProvider provider = imp.getViewportProvider();
 		if(provider != null)
-			key += " p" + System.identityHashCode(provider) + "." + provider.getVersion() + " " + imp.getCurrentSlice() + " " + ip.getMin() + "-" + ip.getMax();
+			key += " p" + System.identityHashCode(provider) + (version ? "." + provider.getVersion() : "") + " " + imp.getCurrentSlice() + " " + ip.getMin() + "-" + ip.getMax();
 		return key;
 	}
 
@@ -1493,13 +1897,16 @@ public class ImageCanvas extends Canvas implements MouseListener, MouseWheelList
 	 */
 	private boolean isViewportMoving(int dw, int dh) {
 
-		String geometry = srcRect.x + "," + srcRect.y + "," + srcRect.width + "," + srcRect.height + " " + dw + "x" + dh;
+		/* With the fraction of the smooth view: a move within a pixel is a move (not the rest) */
+		String geometry = srcRect.x + "," + srcRect.y + "," + srcRect.width + "," + srcRect.height + " " + dw + "x" + dh + " " + fractionX() + "," + fractionY();
 		boolean moving = false;
+		long now = System.nanoTime();
 		if(viewportGeometry != null && !geometry.equals(viewportGeometry)) {
-			long now = System.nanoTime();
 			moving = now - viewportGeometryChanged < MOVE_NANOS;
 			viewportGeometryChanged = now;
-		}
+		} else if(viewportGeometry != null)
+			/* A repaint at the same place during a move (e.g. new tiles of a pyramid): still the move */
+			moving = now - viewportGeometryChanged < MOVE_NANOS;
 		viewportGeometry = geometry;
 		return moving;
 	}
@@ -1513,6 +1920,8 @@ public class ImageCanvas extends Canvas implements MouseListener, MouseWheelList
 
 	private void disposeViewportImage() {
 
+		/* A margin image being made is not used */
+		marginGeneration++;
 		if(viewportImage != null && !viewportImage.isDisposed())
 			viewportImage.dispose();
 		viewportImage = null;
@@ -2384,7 +2793,8 @@ public class ImageCanvas extends Canvas implements MouseListener, MouseWheelList
 	 */
 	public int offScreenX(int sx) {
 
-		return srcRect.x + (int)(sx / magnification);
+		double f = fractionX();
+		return f == 0 ? srcRect.x + (int)(sx / magnification) : (int)Math.floor(srcRect.x + f + sx / magnification);
 	}
 
 	/**
@@ -2393,7 +2803,8 @@ public class ImageCanvas extends Canvas implements MouseListener, MouseWheelList
 	 */
 	public int offScreenY(int sy) {
 
-		return srcRect.y + (int)(sy / magnification);
+		double f = fractionY();
+		return f == 0 ? srcRect.y + (int)(sy / magnification) : (int)Math.floor(srcRect.y + f + sy / magnification);
 	}
 
 	/**
@@ -2402,7 +2813,8 @@ public class ImageCanvas extends Canvas implements MouseListener, MouseWheelList
 	 */
 	public int offScreenX2(int sx) {
 
-		return srcRect.x + (int)Math.round(sx / magnification);
+		double f = fractionX();
+		return f == 0 ? srcRect.x + (int)Math.round(sx / magnification) : (int)Math.round(srcRect.x + f + sx / magnification);
 	}
 
 	/**
@@ -2411,7 +2823,8 @@ public class ImageCanvas extends Canvas implements MouseListener, MouseWheelList
 	 */
 	public int offScreenY2(int sy) {
 
-		return srcRect.y + (int)Math.round(sy / magnification);
+		double f = fractionY();
+		return f == 0 ? srcRect.y + (int)Math.round(sy / magnification) : (int)Math.round(srcRect.y + f + sy / magnification);
 	}
 
 	/**
@@ -2419,7 +2832,7 @@ public class ImageCanvas extends Canvas implements MouseListener, MouseWheelList
 	 */
 	public double offScreenXD(int sx) {
 
-		return srcRect.x + sx / magnification;
+		return srcRect.x + fractionX() + sx / magnification;
 	}
 
 	/**
@@ -2427,19 +2840,19 @@ public class ImageCanvas extends Canvas implements MouseListener, MouseWheelList
 	 */
 	public double offScreenYD(int sy) {
 
-		return srcRect.y + sy / magnification;
+		return srcRect.y + fractionY() + sy / magnification;
 	}
 
 	/** Converts an offscreen x-coordinate to a screen x-coordinate. */
 	public int screenX(int ox) {
 
-		return (int)((ox - srcRect.x) * magnification);
+		return (int)((ox - srcRect.x - fractionX()) * magnification);
 	}
 
 	/** Converts an offscreen y-coordinate to a screen y-coordinate. */
 	public int screenY(int oy) {
 
-		return (int)((oy - srcRect.y) * magnification);
+		return (int)((oy - srcRect.y - fractionY()) * magnification);
 	}
 
 	/**
@@ -2447,7 +2860,7 @@ public class ImageCanvas extends Canvas implements MouseListener, MouseWheelList
 	 */
 	public int screenXD(double ox) {
 
-		return (int)((ox - srcRect.x) * magnification);
+		return (int)((ox - srcRect.x - fractionX()) * magnification);
 	}
 
 	/**
@@ -2455,12 +2868,470 @@ public class ImageCanvas extends Canvas implements MouseListener, MouseWheelList
 	 */
 	public int screenYD(double oy) {
 
-		return (int)((oy - srcRect.y) * magnification);
+		return (int)((oy - srcRect.y - fractionY()) * magnification);
 	}
 
 	public double getMagnification() {
 
 		return magnification;
+	}
+
+	/* The fraction of the view origin, 0 if it is not valid (any other change of the view) or while painting */
+	private double fractionX() {
+
+		return paintingShifted || !fractionValid() ? 0 : fractionX;
+	}
+
+	private double fractionY() {
+
+		return paintingShifted || !fractionValid() ? 0 : fractionY;
+	}
+
+	private boolean fractionValid() {
+
+		return srcRect.x == fractionBaseX && srcRect.y == fractionBaseY && magnification == fractionBaseMag;
+	}
+
+	/** The smooth view is used (option, not for plots, histograms and the chart view). */
+	boolean smoothAllowed() {
+
+		return smoothZoom && !fitToParent && !(this instanceof PlotCanvas) && !(this instanceof HistogramCanvas) && imp != null;
+	}
+
+	/** The x of the image at the left edge of the canvas, with the fraction of a pixel (smooth view). */
+	public double getViewX() {
+
+		return srcRect.x + fractionX();
+	}
+
+	/** The y of the image at the top edge of the canvas (see getViewX()). */
+	public double getViewY() {
+
+		return srcRect.y + fractionY();
+	}
+
+	/** The smallest magnification (zoom out). */
+	public static double getMinMagnification() {
+
+		return zoomLevels[0];
+	}
+
+	/**
+	 * Shows the image point (ox, oy) at the canvas point (sx, sy) with the magnification mag (any
+	 * value up to getMaxMagnification()). The canvas is made larger or smaller as the zoom
+	 * commands do, the point stays under (sx, sy) if the canvas moves. With the smooth view the
+	 * origin keeps the fraction of a pixel. Display thread.
+	 */
+	public void setView(double mag, double ox, double oy, double sx, double sy) {
+
+		if(fitToParent || imp == null || isDisposed() || !(mag > 0))
+			return;
+		mag = Math.max(getMinMagnification(), Math.min(getMaxMagnification(), mag));
+		imageWidth = imp.getWidth();
+		imageHeight = imp.getHeight();
+		ImageWindow win = imp.getWindow();
+		Composite area = win != null && win.parentComposite != null ? win.parentComposite : getParent();
+		Rectangle client = area.getClientArea();
+		int cw = (int)Math.max(1, Math.min(client.width, Math.round(imageWidth * mag)));
+		int ch = (int)Math.max(1, Math.min(client.height, Math.round(imageHeight * mag)));
+		Point size = getSize(), before = getLocation();
+		if(size.x != cw || size.y != ch) {
+			setSize(cw, ch);
+			if(win != null)
+				win.scResizeEvent(cw, ch);
+		}
+		Point after = getLocation();
+		scaleToFit = false;
+		magnification = mag;
+		double ax = sx + before.x - after.x, ay = sy + before.y - after.y;
+		panTo(ox - ax / mag, oy - ay / mag);
+	}
+
+	/**
+	 * Moves the view: the image point (x, y) at the top left corner of the canvas, kept inside
+	 * of the image. With the smooth view also by fractions of a pixel. Display thread.
+	 */
+	public void panTo(double x, double y) {
+
+		if(imp == null || isDisposed())
+			return;
+		deviceViewChanged = System.nanoTime();
+		/*
+		 * The canvas holds the whole width (height) of the image (also if its size is rounded
+		 * down, which loses more than an image pixel below 50 %): the whole width, else the
+		 * pixels in the canvas.
+		 */
+		boolean wholeWidth = dstWidth >= (int)(imageWidth * magnification);
+		boolean wholeHeight = dstHeight >= (int)(imageHeight * magnification);
+		double vw = wholeWidth ? imageWidth : dstWidth / magnification;
+		double vh = wholeHeight ? imageHeight : dstHeight / magnification;
+		srcRect.width = (int)Math.max(1, Math.min(imageWidth, Math.ceil(vw - 1e-9)));
+		srcRect.height = (int)Math.max(1, Math.min(imageHeight, Math.ceil(vh - 1e-9)));
+		x = Math.max(0, Math.min(x, Math.max(0, imageWidth - vw)));
+		y = Math.max(0, Math.min(y, Math.max(0, imageHeight - vh)));
+		boolean fraction = smoothAllowed();
+		/*
+		 * The fraction in whole screen pixels: the image is drawn shifted by whole pixels (a
+		 * fractional translation would interpolate it), the mouse coordinates match the drawing.
+		 */
+		double unit = magnification * smoothDeviceScale();
+		double qx = fraction ? Math.round(x * unit) / unit : Math.round(x);
+		double qy = fraction ? Math.round(y * unit) / unit : Math.round(y);
+		int ix = (int)Math.floor(qx + 1e-9), iy = (int)Math.floor(qy + 1e-9);
+		ix = Math.max(0, Math.min(ix, imageWidth - srcRect.width));
+		iy = Math.max(0, Math.min(iy, imageHeight - srcRect.height));
+		double fx = fraction ? Math.max(0, Math.min(0.999999, qx - ix)) : 0;
+		double fy = fraction ? Math.max(0, Math.min(0.999999, qy - iy)) : 0;
+		/* The same view (e.g. a slow move within a pixel step): no repaint */
+		boolean same = fractionValid() && srcRect.x == ix && srcRect.y == iy && fx == fractionX && fy == fractionY && srcRect.width == fractionBaseWidth
+				&& srcRect.height == fractionBaseHeight;
+		srcRect.x = ix;
+		srcRect.y = iy;
+		fractionX = fx;
+		fractionY = fy;
+		fractionBaseX = ix;
+		fractionBaseY = iy;
+		fractionBaseMag = magnification;
+		fractionBaseWidth = srcRect.width;
+		fractionBaseHeight = srcRect.height;
+		if(!same)
+			repaint();
+	}
+
+	/** Adds the pinch gesture of the smooth view to the canvases of the open images. */
+	public static void installSmoothGestures() {
+
+		int[] ids = WindowManager.getIDList();
+		if(ids == null)
+			return;
+		Display.getDefault().asyncExec(() -> {
+			for(int id : ids) {
+				ImagePlus image = WindowManager.getImage(id);
+				ImageCanvas canvas = image != null ? image.getCanvas() : null;
+				if(canvas != null && !canvas.isDisposed())
+					SmoothView.installGesture(canvas);
+			}
+		});
+	}
+
+	/**
+	 * A zoom step by the user (the + and - commands, the magnifier): with the smooth view
+	 * animated if animate (not in macros), else as zoomIn() and zoomOut().
+	 */
+	public void zoomStep(int sx, int sy, boolean in, boolean animate) {
+
+		if(smoothAllowed())
+			SmoothView.zoomStep(this, sx, sy, in, animate);
+		else if(in)
+			zoomIn(sx, sy);
+		else
+			zoomOut(sx, sy);
+	}
+
+	/*
+	 * The size on the screen of n image pixels drawn shifted by shift screen pixels (the
+	 * fraction of the view origin): both edges rounded, not the size, so that the far edge does
+	 * not wobble by a pixel while zooming.
+	 */
+	private int shiftedSize(int n, double fraction, int shift) {
+
+		return (int)Math.round(n * magnification - fraction * magnification) + shift;
+	}
+
+	/*
+	 * The smooth view moves by device pixels (2 on a Retina screen, drawn with drawDeviceImage()),
+	 * else by screen pixels (also with interpolated zoomed images, which are drawn by the system).
+	 */
+	private int smoothDeviceScale() {
+
+		if(!smoothAllowed() || Prefs.interpolateScaledImages || getDisplayImageScale() != 1.0)
+			return 1;
+		return getViewportScale();
+	}
+
+	/*
+	 * Device pixels only when the view moves slowly or rests (set by SmoothView): there the steps
+	 * of whole screen pixels would be seen. Fast moves (the device image would be made again and
+	 * again) and zooming draw by whole screen pixels.
+	 */
+	private boolean smoothFine;
+
+	void setSmoothFine(boolean fine) {
+
+		smoothFine = fine;
+	}
+
+	/*
+	 * The device image of the smooth view (Retina): the pixels of the last source image, the
+	 * image of the device pixels of the view with a margin, its place in the grid of the device
+	 * pixels of the whole image (index = position * magnification * scale) and its magnification.
+	 * deviceGeneration: a change of the image invalidates the images being made.
+	 */
+	private Image deviceSourceImage, deviceImage;
+	private int[] deviceSource;
+	private int deviceSourceWidth, deviceSourceHeight;
+	private boolean deviceCacheValid, deviceBuilding;
+	private int deviceGeneration;
+	private int deviceX, deviceY, deviceWidth, deviceHeight;
+	private double deviceMag;
+
+	private static final int DEVICE_REST_MILLIS = 60;
+	private long deviceViewChanged;
+	private boolean devicePainted;
+	private final Runnable deviceRest = () -> {
+		if(!isDisposed() && !devicePainted && System.nanoTime() - deviceViewChanged > DEVICE_REST_MILLIS * 900_000L)
+			redraw();
+	};
+
+	private void invalidateDeviceImage() {
+
+		deviceCacheValid = false;
+		deviceGeneration++;
+	}
+
+	/* The margin of the device image around the view (device pixels): a slow move draws from it */
+	private int deviceMargin() {
+
+		return 160 * smoothDeviceScale();
+	}
+
+	/* The view in the grid of the device pixels */
+	private int deviceViewX() {
+
+		return (int)Math.round((srcRect.x + fractionX()) * magnification * smoothDeviceScale());
+	}
+
+	private int deviceViewY() {
+
+		return (int)Math.round((srcRect.y + fractionY()) * magnification * smoothDeviceScale());
+	}
+
+	/*
+	 * The device image contains the view and reserve device pixels around it (within the image),
+	 * at the same magnification and content
+	 */
+	private boolean deviceCacheCovers(int reserve) {
+
+		if(!deviceCacheValid || deviceImage == null || deviceImage.isDisposed() || deviceMag != magnification)
+			return false;
+		Point size = getSize();
+		int scale = smoothDeviceScale(), vx = deviceViewX(), vy = deviceViewY();
+		int gw = (int)Math.ceil(imageWidth * magnification * scale), gh = (int)Math.ceil(imageHeight * magnification * scale);
+		int x0 = Math.max(0, vx - reserve), y0 = Math.max(0, vy - reserve);
+		int x1 = Math.min(gw, vx + size.x * scale + reserve), y1 = Math.min(gh, vy + size.y * scale + reserve);
+		return x0 >= deviceX && y0 >= deviceY && x1 <= deviceX + deviceWidth && y1 <= deviceY + deviceHeight;
+	}
+
+	/*
+	 * Makes the device image of the view and its margin in the background (here it would take
+	 * some frames: the move would stop shortly). The source: the pixels of the display image
+	 * (read here, it can be disposed meanwhile) or, for a large image, the region of the device
+	 * image sampled in the thread (as getViewportImage() at rest). Till it is there the view is
+	 * drawn by whole screen pixels.
+	 */
+	private void requestDeviceImage(boolean viewport) {
+
+		int scale = smoothDeviceScale();
+		Point size = getSize();
+		if(scale < 2 || size.x < 1 || size.y < 1)
+			return;
+		double unit = magnification * scale;
+		int margin = deviceMargin();
+		int gw = (int)Math.ceil(imageWidth * unit), gh = (int)Math.ceil(imageHeight * unit);
+		int gx0 = Math.max(0, deviceViewX() - margin), gy0 = Math.max(0, deviceViewY() - margin);
+		int gx1 = Math.min(gw, deviceViewX() + size.x * scale + margin), gy1 = Math.min(gh, deviceViewY() + size.y * scale + margin);
+		int dw = gx1 - gx0, dh = gy1 - gy0;
+		if(dw < 1 || dh < 1)
+			return;
+		Image src = null;
+		Rectangle region;
+		ImageData sourceData = null;
+		int[] cachedSource = null;
+		int sw, sh;
+		/* A large image: the region of the device image (and one pixel more), sampled in the thread */
+		ImageProcessor viewportIp = null;
+		boolean maximum = false;
+		if(viewport) {
+			int x0 = Math.max(0, (int)Math.floor(gx0 / unit)), y0 = Math.max(0, (int)Math.floor(gy0 / unit));
+			region = new Rectangle(x0, y0, Math.min(imageWidth, (int)Math.ceil(gx1 / unit) + 1) - x0, Math.min(imageHeight, (int)Math.ceil(gy1 / unit) + 1) - y0);
+			if(region.width < 1 || region.height < 1)
+				return;
+			/* As getViewportImage() at rest: one sample per device pixel at most, up to the detail of a provider */
+			double detail = getViewportDetail();
+			sw = Math.max(1, (int)Math.min(Math.ceil(region.width * detail), Math.ceil(region.width * magnification) * scale));
+			sh = Math.max(1, (int)Math.min(Math.ceil(region.height * detail), Math.ceil(region.height * magnification) * scale));
+			viewportIp = imp.getProcessor();
+			maximum = useViewportMaximum(false);
+		} else {
+			src = getDisplaySwtImage();
+			region = new Rectangle(0, 0, imageWidth, imageHeight);
+			if(src == null || src.isDisposed())
+				return;
+			/* The pixels of the source: read here (the image can be disposed meanwhile), converted in the thread */
+			boolean cached = src == deviceSourceImage && deviceSource != null;
+			sourceData = cached ? null : src.getImageData(100);
+			cachedSource = cached ? deviceSource : null;
+			sw = cached ? deviceSourceWidth : sourceData.width;
+			sh = cached ? deviceSourceHeight : sourceData.height;
+		}
+		ImageProcessor ip = viewportIp;
+		boolean max = maximum;
+		ImageData data = sourceData;
+		int[] known = cachedSource;
+		Image sourceImage = src;
+		int sampleW = sw, sampleH = sh;
+		double mag = magnification;
+		int generation = deviceGeneration;
+		Display display = getDisplay();
+		deviceBuilding = true;
+		Thread thread = new Thread(() -> {
+			int[] source = null;
+			Image result = null;
+			try {
+				if(ip != null)
+					source = toRgb(sampleViewport(ip, region, sampleW, sampleH, max).createSwtImageData());
+				else
+					source = known != null ? known : toRgb(data);
+				ImageData out = deviceImageData(source, sampleW, sampleH, region, unit, gx0, gy0, dw, dh);
+				/* Its pixels are device pixels (drawn at half its size: macOS maps it 1:1, see getViewportScale()) */
+				result = new Image(display, out);
+				/* Prepared for drawing (else the first drawing takes some milliseconds more) */
+				Image tiny = new Image(display, 1, 1);
+				GC warm = new GC(tiny);
+				warm.drawImage(result, 0, 0, dw, dh, 0, 0, 1, 1);
+				warm.dispose();
+				tiny.dispose();
+			} catch(Throwable e) {
+				if(result != null)
+					result.dispose();
+				result = null;
+			}
+			int[] done = source;
+			Image image = result;
+			if(display.isDisposed()) {
+				return;
+			}
+			display.asyncExec(() -> {
+				deviceBuilding = false;
+				if(isDisposed() || image == null || generation != deviceGeneration) {
+					if(image != null)
+						image.dispose();
+					return;
+				}
+				if(sourceImage != null && known == null) {
+					deviceSource = done;
+					deviceSourceWidth = sampleW;
+					deviceSourceHeight = sampleH;
+					deviceSourceImage = sourceImage;
+				}
+				if(deviceImage != null && !deviceImage.isDisposed())
+					deviceImage.dispose();
+				deviceImage = image;
+				deviceX = gx0;
+				deviceY = gy0;
+				deviceWidth = dw;
+				deviceHeight = dh;
+				deviceMag = mag;
+				deviceCacheValid = true;
+				/*
+				 * Moving: the next frame draws it (a redraw at the same place would jump by the
+				 * rounding of the whole points), at rest (a short move) a redraw
+				 */
+				getDisplay().timerExec(DEVICE_REST_MILLIS, deviceRest);
+			});
+		}, "Smooth view");
+		thread.setDaemon(true);
+		thread.start();
+	}
+
+	/*
+	 * The device pixels of the grid region gx0, gy0, dw, dh: each shows the pixel of the source
+	 * (the pixels of the image region region) under its centre, nearest neighbour as drawImage()
+	 * does: crisp also at half points (a transform of the GC would interpolate).
+	 */
+	private static ImageData deviceImageData(int[] source, int sw, int sh, Rectangle region, double unit, int gx0, int gy0, int dw, int dh) {
+
+		int[] cols = new int[dw], rows = new int[dh];
+		double kx = sw / (double)region.width, ky = sh / (double)region.height;
+		for(int i = 0; i < dw; i++)
+			cols[i] = Math.max(0, Math.min(sw - 1, (int)Math.floor(((gx0 + i + 0.5) / unit - region.x) * kx)));
+		for(int j = 0; j < dh; j++)
+			rows[j] = Math.max(0, Math.min(sh - 1, (int)Math.floor(((gy0 + j + 0.5) / unit - region.y) * ky)));
+		/* 32 bits, bytes x R G B per pixel */
+		ImageData out = new ImageData(dw, dh, 32, new org.eclipse.swt.graphics.PaletteData(0xFF0000, 0xFF00, 0xFF));
+		byte[] data = out.data;
+		int bpl = out.bytesPerLine;
+		for(int j = 0; j < dh; j++) {
+			int base = rows[j] * sw, o = j * bpl;
+			/* The rows of the same image row are the same */
+			if(j > 0 && rows[j] == rows[j - 1]) {
+				System.arraycopy(data, o - bpl, data, o, dw * 4);
+				continue;
+			}
+			for(int i = 0; i < dw; i++, o += 4) {
+				int v = source[base + cols[i]];
+				data[o + 1] = (byte)(v >> 16);
+				data[o + 2] = (byte)(v >> 8);
+				data[o + 3] = (byte)v;
+			}
+		}
+		return out;
+	}
+
+	/* Draws the view from the device image (the part at its position in the device pixels) */
+	private boolean drawDeviceImage(GC gc) {
+
+		if(deviceImage == null || deviceImage.isDisposed())
+			return false;
+		int scale = smoothDeviceScale();
+		int sx = deviceViewX() - deviceX, sy = deviceViewY() - deviceY;
+		Point size = getSize();
+		int w = Math.min(size.x * scale, deviceWidth - sx), h = Math.min(size.y * scale, deviceHeight - sy);
+		if(w < 1 || h < 1)
+			return false;
+		gc.drawImage(deviceImage, sx, sy, w, h, 0, 0, w / scale, h / scale);
+		return true;
+	}
+
+	/* The pixels of an image as 0xRRGGBB (direct and indexed palettes) */
+	private static int[] toRgb(ImageData d) {
+
+		int w = d.width, h = d.height;
+		int[] rgb = new int[w * h];
+		int[] row = new int[w];
+		org.eclipse.swt.graphics.PaletteData p = d.palette;
+		int[] lut = null;
+		if(!p.isDirect) {
+			org.eclipse.swt.graphics.RGB[] colors = p.getRGBs();
+			lut = new int[Math.max(256, colors.length)];
+			for(int i = 0; i < colors.length; i++)
+				lut[i] = colors[i].red << 16 | colors[i].green << 8 | colors[i].blue;
+		}
+		for(int y = 0; y < h; y++) {
+			d.getPixels(0, y, w, row, 0);
+			int o = y * w;
+			if(lut != null) {
+				for(int x = 0; x < w; x++)
+					rgb[o + x] = row[x] >= 0 && row[x] < lut.length ? lut[row[x]] : 0;
+			} else {
+				for(int x = 0; x < w; x++) {
+					int v = row[x];
+					int r = v & p.redMask, g = v & p.greenMask, b = v & p.blueMask;
+					r = p.redShift < 0 ? r >>> -p.redShift : r << p.redShift;
+					g = p.greenShift < 0 ? g >>> -p.greenShift : g << p.greenShift;
+					b = p.blueShift < 0 ? b >>> -p.blueShift : b << p.blueShift;
+					rgb[o + x] = (r & 0xFF) << 16 | (g & 0xFF) << 8 | (b & 0xFF);
+				}
+			}
+		}
+		return rgb;
+	}
+
+	/** Updates the title (the zoom) after a smooth zoom. */
+	void zoomTitle() {
+
+		if(imp != null)
+			imp.setTitle(imp.getTitle());
 	}
 
 	public void setMagnification(double magnification) {
@@ -2705,6 +3576,10 @@ public class ImageCanvas extends Canvas implements MouseListener, MouseWheelList
 	 */
 	public void zoomIn(int sx, int sy) {
 
+		if(smoothAllowed()) {
+			SmoothView.zoomStep(this, sx, sy, true, false);
+			return;
+		}
 		if(magnification >= getMaxMagnification() - 1e-9)
 			return;
 		scaleToFit = false;
@@ -2854,6 +3729,10 @@ public class ImageCanvas extends Canvas implements MouseListener, MouseWheelList
 		/* Anisotropic view (plot view): enlarge the source rectangle only! */
 		if(fitToParent) {
 			zoomOutFitToParent(sx, sy);
+			return;
+		}
+		if(smoothAllowed()) {
+			SmoothView.zoomStep(this, sx, sy, false, false);
 			return;
 		}
 		if(magnification <= zoomLevels[0])
@@ -3030,6 +3909,13 @@ public class ImageCanvas extends Canvas implements MouseListener, MouseWheelList
 
 	protected void scroll(int sx, int sy) {
 
+		if(smoothAllowed()) {
+			if(smoothView != null)
+				smoothView.stopPan();
+			/* Smooth view: by fractions of a pixel, from the view and the mouse at the start */
+			panTo(scrollStartViewX + (startX - sx) / magnification, scrollStartViewY + (startY - sy) / magnification);
+			return;
+		}
 		int ox = xSrcStart + (int)(sx / magnification); // convert to offscreen coordinates
 		int oy = ySrcStart + (int)(sy / magnification);
 		int newx = xSrcStart + (xMouseStart - ox);
@@ -3266,12 +4152,12 @@ public class ImageCanvas extends Canvas implements MouseListener, MouseWheelList
 				if(IJ.shiftKeyDown())
 					zoomToSelection(ox, oy);
 				else if((e.stateMask & (SWT.ALT | SWT.ALT | SWT.CTRL)) != 0) {
-					zoomOut(x, y);
+					zoomStep(x, y, false, true);
 					if(getMagnification() < 1.0) {
 						// imp.repaintWindow();
 					}
 				} else {
-					zoomIn(x, y);
+					zoomStep(x, y, true, true);
 					if(getMagnification() <= 1.0) {
 						// imp.repaintWindow();
 					}
@@ -3381,6 +4267,8 @@ public class ImageCanvas extends Canvas implements MouseListener, MouseWheelList
 		yMouseStart = oy;
 		xSrcStart = srcRect.x;
 		ySrcStart = srcRect.y;
+		scrollStartViewX = getViewX();
+		scrollStartViewY = getViewY();
 	}
 
 	protected void handlePopupMenu(MouseEvent e) {
@@ -4138,6 +5026,11 @@ public class ImageCanvas extends Canvas implements MouseListener, MouseWheelList
 	public void widgetDisposed(DisposeEvent e) {
 
 		disposeNavigatorImage();
+		invalidateDeviceImage();
+		if(deviceImage != null && !deviceImage.isDisposed())
+			deviceImage.dispose();
+		deviceSource = null;
+		disposePreparedImage();
 		dispose();
 	}
 

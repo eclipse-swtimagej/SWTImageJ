@@ -23,6 +23,7 @@ import ij.process.LUT;
 public class AppearanceOptions implements PlugIn, DialogListener {
 	private boolean interpolate = Prefs.interpolateScaledImages;
 	private boolean hiDpiAware = ij.gui.ImageCanvas.hiDpiAwareRendering;
+	private boolean smooth = ij.gui.ImageCanvas.smoothZoom;
 	private boolean open100 = Prefs.open100Percent;
 	private boolean black = Prefs.blackCanvas;
 	private boolean noBorder = Prefs.noBorder;
@@ -44,6 +45,7 @@ public class AppearanceOptions implements PlugIn, DialogListener {
 		GenericDialog gd = new GenericDialog("Appearance");
 		gd.addCheckbox("Interpolate zoomed images", Prefs.interpolateScaledImages);
 		gd.addCheckbox("Smooth plot rendering (Retina/HiDPI + oversampling; disable for faster updates)", ij.gui.ImageCanvas.hiDpiAwareRendering);
+		gd.addCheckbox("Smooth zoom and scrolling (trackpad, pinch, animated zoom)", ij.gui.ImageCanvas.smoothZoom);
 		gd.addCheckbox("Open images at 100%", Prefs.open100Percent);
 		gd.addCheckbox("Black canvas", Prefs.blackCanvas);
 		gd.addCheckbox("No image border", Prefs.noBorder);
@@ -86,6 +88,7 @@ public class AppearanceOptions implements PlugIn, DialogListener {
 		if (gd.wasCanceled()) {
 			Prefs.interpolateScaledImages = interpolate;
 			ij.gui.ImageCanvas.hiDpiAwareRendering = hiDpiAware;
+			setSmoothZoom(smooth);
 			Prefs.open100Percent = open100;
 			Prefs.blackCanvas = black;
 			Prefs.noBorder = noBorder;
@@ -140,6 +143,16 @@ public class AppearanceOptions implements PlugIn, DialogListener {
 
 	}
 	
+	/* Smooth zoom and scrolling: saved, the pinch gesture added to the open images */
+	private static void setSmoothZoom(boolean on) {
+		if (on == ij.gui.ImageCanvas.smoothZoom)
+			return;
+		ij.gui.ImageCanvas.smoothZoom = on;
+		Prefs.set(ij.gui.ImageCanvas.SMOOTH_ZOOM_KEY, on);
+		if (on)
+			ij.gui.ImageCanvas.installSmoothGestures();
+	}
+
 	public boolean dialogItemChanged(GenericDialog gd, TypedEvent e) {
 		
 		if (IJ.isMacOSX()) IJ.wait(100);
@@ -150,6 +163,7 @@ public class AppearanceOptions implements PlugIn, DialogListener {
 			Prefs.set(ij.gui.ImageCanvas.HIDPI_AWARE_KEY, hiDpiAwareNew);
 			repaintWindow();
 		}
+		setSmoothZoom(gd.getNextBoolean());
 		Prefs.open100Percent = gd.getNextBoolean();
 		boolean blackCanvas = gd.getNextBoolean();
 		boolean noBorder = gd.getNextBoolean();
