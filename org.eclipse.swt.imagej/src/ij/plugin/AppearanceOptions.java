@@ -85,6 +85,9 @@ public class AppearanceOptions implements PlugIn, DialogListener {
 		gd.addHelp(IJ.URL2+"/docs/menus/edit.html#appearance");
 		gd.addDialogListener(this);
 		gd.showDialog();
+		/* The dialog is closed: its message font is no longer used */
+		if (!font.isDisposed())
+			Display.getDefault().syncExec(font::dispose);
 		if (gd.wasCanceled()) {
 			Prefs.interpolateScaledImages = interpolate;
 			ij.gui.ImageCanvas.hiDpiAwareRendering = hiDpiAware;
