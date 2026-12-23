@@ -155,19 +155,7 @@ final class SmoothView {
 		boolean vertical = e.type == SWT.MouseVerticalWheel;
 		boolean zoom = (e.stateMask & (SWT.CONTROL | SWT.SHIFT)) != 0;
 		if(zoom) {
-			if(precise != null) {
-				lastTimestamp = precise[2];
-				/* Shift: macOS sends the vertical scrolling as horizontal */
-				double d = precise[1] != 0 ? precise[1] : precise[0];
-				if(precise[3] != 0 && Math.abs(d) * PRECISE_ZOOM * edge() < MOMENTUM_END) {
-					consume(e);
-					return;
-				}
-				zoomBy(Math.exp(-d * PRECISE_ZOOM), e.x, e.y, true);
-			} else if(e.count != 0)
-				/* As before: towards the user (count < 0) zooms in */
-				zoomBy(Math.pow(WHEEL_ZOOM, -e.count), e.x, e.y, false);
-			consume(e);
+			zoomWheel(e, precise, false);
 			return;
 		}
 		/* Stacks: the wheel changes the slice, as before (the space bar held down scrolls) */
@@ -194,6 +182,39 @@ final class SmoothView {
 		stop();
 		/* The image follows the fingers (the content moves with the delta) */
 		panBy(dx, dy, precise != null ? PAN_FOLLOW_TRACKPAD : PAN_FOLLOW_WHEEL);
+		consume(e);
+	}
+
+	/**
+	 * Zooms by a wheel event (handled and consumed): with the precise deltas of a trackpad or
+	 * by the count of a wheel. As with the control key towards the user (count < 0) zooms in,
+	 * reversed away from the user (as in a GIS).
+	 */
+	void zoomWheel(Event e, boolean reverse) {
+
+		double[] precise = PreciseScroll.current();
+		if(precise != null && precise[2] == lastTimestamp) {
+			consume(e);
+			return;
+		}
+		zoomWheel(e, precise, reverse);
+	}
+
+	private void zoomWheel(Event e, double[] precise, boolean reverse) {
+
+		double sign = reverse ? -1 : 1;
+		if(precise != null) {
+			lastTimestamp = precise[2];
+			/* Shift: macOS sends the vertical scrolling as horizontal */
+			double d = sign * (precise[1] != 0 ? precise[1] : precise[0]);
+			if(precise[3] != 0 && Math.abs(d) * PRECISE_ZOOM * edge() < MOMENTUM_END) {
+				consume(e);
+				return;
+			}
+			zoomBy(Math.exp(-d * PRECISE_ZOOM), e.x, e.y, true);
+		} else if(e.count != 0)
+			/* As before: towards the user (count < 0) zooms in */
+			zoomBy(Math.pow(WHEEL_ZOOM, -sign * e.count), e.x, e.y, false);
 		consume(e);
 	}
 

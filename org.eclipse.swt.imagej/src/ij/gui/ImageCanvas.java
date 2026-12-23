@@ -2892,6 +2892,21 @@ public class ImageCanvas extends Canvas implements MouseListener, MouseWheelList
 		return srcRect.x == fractionBaseX && srcRect.y == fractionBaseY && magnification == fractionBaseMag;
 	}
 
+	/**
+	 * Zooms around the cursor by a wheel event (a mouse wheel or the two-finger scrolling of a
+	 * trackpad) with the smooth view, e.g. for plugins whose wheel zooms without a modifier key.
+	 * As with the control key a wheel towards the user zooms in, with reverse away from the user
+	 * (as in a GIS). The event is consumed. Returns false without the smooth view (option off):
+	 * the event is unchanged then.
+	 */
+	public boolean zoomByWheel(org.eclipse.swt.widgets.Event e, boolean reverse) {
+
+		if(isDisposed() || !smoothAllowed())
+			return false;
+		SmoothView.of(this).zoomWheel(e, reverse);
+		return true;
+	}
+
 	/** The smooth view is used (option, not for plots, histograms and the chart view). */
 	boolean smoothAllowed() {
 
