@@ -4060,6 +4060,9 @@ public class ImageCanvas extends Canvas implements MouseListener, MouseWheelList
 			else
 				zoomOut(x, y);
 			return;
+		} else if(imp.getStackSize() > 1 && Prefs.mouseWheelStackScrolling && !IJ.spaceBarDown()) {
+			/* Stacks: the wheel changes the slice (StackWindow), the view stays */
+			return;
 		} else if(IJ.spaceBarDown() || srcRect.height == height) {
 			srcRect.x += rotation * amount * Math.max(width / 200, 1);
 			if(srcRect.x < 0)

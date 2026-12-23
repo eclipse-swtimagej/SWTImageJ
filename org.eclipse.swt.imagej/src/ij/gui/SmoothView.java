@@ -158,11 +158,16 @@ final class SmoothView {
 			zoomWheel(e, precise, false);
 			return;
 		}
-		/* Stacks: the wheel changes the slice, as before (the space bar held down scrolls) */
-		if(imp.getStackSize() > 1 && Prefs.mouseWheelStackScrolling && !IJ.spaceBarDown())
-			return;
 		java.awt.Rectangle r = ic.getSrcRect();
-		if(r.width >= imp.getWidth() && r.height >= imp.getHeight())
+		boolean whole = r.width >= imp.getWidth() && r.height >= imp.getHeight();
+		/*
+		 * Stacks: a mouse wheel changes the slice, as before (the space bar held down scrolls). A
+		 * trackpad moves the view of a zoomed-in stack (consumed: the slice stays), with the
+		 * whole image visible it changes the slice.
+		 */
+		if(imp.getStackSize() > 1 && Prefs.mouseWheelStackScrolling && !IJ.spaceBarDown() && (precise == null || whole))
+			return;
+		if(whole)
 			return;
 		double dx, dy;
 		if(precise != null) {
