@@ -1706,6 +1706,26 @@ public class ImageCanvas extends Canvas implements MouseListener, MouseWheelList
 	 * that is zoomed out (w &gt; vw, h &gt; vh) is the largest value of the image pixels it covers
 	 * (see setViewportMaximum()), along the other axis the pixel under its centre.
 	 */
+	/** The image column of each column of a viewport (see getViewportProcessor()): x0 + the column under the centre. */
+	public static int[] viewportColumns(int x0, int w, int vw) {
+
+		long incX = ((long)w << 32) / vw;
+		int[] xs = new int[vw];
+		for(int x = 0; x < vw; x++)
+			xs[x] = x0 + (int)((incX / 2 + x * incX) >> 32);
+		return xs;
+	}
+
+	/** The index of the first pixel of the image row of each row of a viewport (see getViewportProcessor()). */
+	public static int[] viewportRows(int y0, int h, int vh, int width) {
+
+		long incY = ((long)h << 32) / vh;
+		int[] rows = new int[vh];
+		for(int y = 0; y < vh; y++)
+			rows[y] = (int)((y0 + ((incY / 2 + y * incY) >> 32)) * (long)width);
+		return rows;
+	}
+
 	public static ImageProcessor getViewportProcessor(ImageProcessor ip, int x0, int y0, int w, int h, int vw, int vh, boolean maximum) {
 
 		// IntProcessor: createProcessor() of ColorProcessor would give an RGB image
@@ -1719,11 +1739,8 @@ public class ImageCanvas extends Canvas implements MouseListener, MouseWheelList
 		 * the rounded step takes the left/upper one, as Java2D in AWT ImageJ does (tested: at most
 		 * 2 columns differ). The exact rule floor((i + 0.5) * w / vw) would take the other one.
 		 */
-		long incX = ((long)w << 32) / vw;
 		long incY = ((long)h << 32) / vh;
-		int[] xs = new int[vw];
-		for(int x = 0; x < vw; x++)
-			xs[x] = x0 + (int)((incX / 2 + x * incX) >> 32);
+		int[] xs = viewportColumns(x0, w, vw);
 		java.util.function.IntConsumer sampleRow;
 		if(maximum && (w > vw || h > vh))
 			sampleRow = maximumRows(ip, src, dst, x0, y0, w, h, vw, vh, xs, incY);

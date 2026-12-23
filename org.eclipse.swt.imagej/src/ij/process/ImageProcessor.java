@@ -3563,6 +3563,215 @@ public abstract class ImageProcessor implements Cloneable {
 		lutAnimation = false;
 	}
 
+	/* The pixels of a block of the mixing of the channels (its RGB pixels stay in the cache for all channels) */
+	private static final int MIX_BLOCK = 4096;
+
+	/*
+	 * The channels of a mixing (see updateComposites()): the active 8-bit and 16-bit channels with
+	 * their LUTs and, for 16 bit, the display value of each pixel value. null if not possible.
+	 */
+	private static final class Mix {
+
+		final int count;
+		final boolean first;
+		final int fill, mode;
+		final int[][] luts;
+		final short[][] shorts;
+		final byte[][] bytes, tables;
+
+		private Mix(int n, boolean first, int mode) {
+
+			count = n;
+			this.first = first;
+			this.mode = mode;
+			fill = mode == MIN_PROJECTION ? 0xffffff : 0;
+			luts = new int[n][];
+			shorts = new short[n][];
+			bytes = new byte[n][];
+			tables = new byte[n][];
+		}
+
+		static Mix of(ImageProcessor[] channels, boolean[] active, int mode, int size) {
+
+			if(mode != SUM_PROJECTION && mode != MAX_PROJECTION && mode != MIN_PROJECTION)
+				return null;
+			int n = 0;
+			for(int i = 0; i < channels.length && i < active.length; i++) {
+				if(!active[i])
+					continue;
+				ImageProcessor c = channels[i];
+				if(c == null || c.lutAnimation || !(c instanceof ByteProcessor || c instanceof ShortProcessor) || c.getPixelCount() < size)
+					return null;
+				n++;
+			}
+			Mix m = new Mix(n, active.length > 0 && active[0], mode);
+			int k = 0;
+			for(int i = 0; i < channels.length && i < active.length; i++) {
+				if(!active[i])
+					continue;
+				ImageProcessor c = channels[i];
+				m.luts[k] = c.compositeLut();
+				if(c instanceof ShortProcessor) {
+					m.shorts[k] = (short[])c.getPixels();
+					m.tables[k] = displayTable((int)c.getMin(), (int)c.getMax());
+				} else
+					m.bytes[k] = (byte[])c.getPixels();
+				k++;
+			}
+			return m;
+		}
+
+		/* The channel ch into the RGB pixels from b0 to b1; values: the display values (the pixel of b0 at 0) */
+		void add(int ch, byte[] values, int offset, int[] rgb, int b0, int b1) {
+
+			mixByte(values, offset, luts[ch], rgb, b0, b1, ch == 0 && first ? -1 : mode);
+		}
+	}
+
+	/*
+	 * The display value of each 16-bit value with the display range min..max, as
+	 * ShortProcessor.create8BitImage() without thresholding (64 KB: in the cache of a core)
+	 */
+	private static byte[] displayTable(int min, int max) {
+
+		double scale = max == min ? 1.0 : 256.0 / (max - min);
+		byte[] table = new byte[65536];
+		for(int v = 0; v < 65536; v++) {
+			int d = v - min;
+			if(d < 0)
+				d = 0;
+			d = (int)(d * scale + 0.5);
+			table[v] = (byte)(d > 255 ? 255 : d);
+		}
+		return table;
+	}
+
+	/**
+	 * Mixes the active channels into rgbPixels with the same result as updateComposite() with
+	 * SET_FIRST_CHANNEL for the first channel and the projection mode for the others, but block by
+	 * block (in parallel): in each block the channels are added one after the other while its RGB
+	 * pixels stay in the cache, without 8-bit images. For 8-bit and 16-bit channels with the sum,
+	 * maximum or minimum projection; returns false otherwise (nothing changed, use
+	 * updateComposite()).
+	 */
+	public static boolean updateComposites(ImageProcessor[] channels, boolean[] active, int mode, int[] rgbPixels) {
+
+		int size = rgbPixels.length;
+		Mix m = Mix.of(channels, active, mode, size);
+		if(m == null)
+			return false;
+		forRange(size, (from, to) -> {
+			byte[] values = new byte[MIX_BLOCK];
+			for(int b0 = from; b0 < to; b0 += MIX_BLOCK) {
+				int b1 = Math.min(to, b0 + MIX_BLOCK);
+				if(!m.first)
+					java.util.Arrays.fill(rgbPixels, b0, b1, m.fill);
+				for(int ch = 0; ch < m.count; ch++) {
+					if(m.shorts[ch] != null) {
+						short[] p = m.shorts[ch];
+						byte[] table = m.tables[ch];
+						for(int i = b0; i < b1; i++)
+							values[i - b0] = table[p[i] & 0xffff];
+						m.add(ch, values, -b0, rgbPixels, b0, b1);
+					} else
+						m.add(ch, m.bytes[ch], 0, rgbPixels, b0, b1);
+				}
+			}
+		});
+		return true;
+	}
+
+	/**
+	 * As updateComposites(), but the channels are sampled at the same time: the pixel (x, y) of
+	 * rgbPixels (vw pixels in a row) is the pixel rows[y] + xs[x] of each channel (e.g. the
+	 * nearest neighbours of a zoomed view, see ImageCanvas.getViewportProcessor()). Row by row in
+	 * parallel, without sampled copies of the channels. Returns false if not possible.
+	 */
+	public static boolean updateCompositesSampled(ImageProcessor[] channels, boolean[] active, int mode, int[] rgbPixels, int[] xs, int[] rows) {
+
+		int vw = xs.length, vh = rows.length;
+		Mix m = Mix.of(channels, active, mode, 0);
+		if(m == null || rgbPixels.length < vw * vh)
+			return false;
+		java.util.function.IntConsumer row = y -> {
+			byte[] values = new byte[vw];
+			int b0 = y * vw, b1 = b0 + vw, r = rows[y];
+			if(!m.first)
+				java.util.Arrays.fill(rgbPixels, b0, b1, m.fill);
+			for(int ch = 0; ch < m.count; ch++) {
+				if(m.shorts[ch] != null) {
+					short[] p = m.shorts[ch];
+					byte[] table = m.tables[ch];
+					for(int x = 0; x < vw; x++)
+						values[x] = table[p[r + xs[x]] & 0xffff];
+				} else {
+					byte[] p = m.bytes[ch];
+					for(int x = 0; x < vw; x++)
+						values[x] = p[r + xs[x]];
+				}
+				m.add(ch, values, -b0, rgbPixels, b0, b1);
+			}
+		};
+		if((long)vw * vh >= PARALLEL_PIXELS)
+			java.util.stream.IntStream.range(0, vh).parallel().forEach(row);
+		else
+			for(int y = 0; y < vh; y++)
+				row.accept(y);
+		return true;
+	}
+
+	/* One channel of 8-bit values (the pixel of index i is p[i + offset]) into the RGB pixels from b0 to b1 (mode -1: sets them) */
+	private static void mixByte(byte[] p, int offset, int[] lut, int[] rgb, int b0, int b1, int mode) {
+
+		switch(mode) {
+			case -1:
+				for(int i = b0; i < b1; i++)
+					rgb[i] = lut[p[i + offset] & 0xff];
+				break;
+			case SUM_PROJECTION:
+				for(int i = b0; i < b1; i++)
+					rgb[i] = mixSum(rgb[i], lut[p[i + offset] & 0xff]);
+				break;
+			case MAX_PROJECTION:
+				for(int i = b0; i < b1; i++)
+					rgb[i] = mixMax(rgb[i], lut[p[i + offset] & 0xff]);
+				break;
+			default:
+				for(int i = b0; i < b1; i++)
+					rgb[i] = mixMin(rgb[i], lut[p[i + offset] & 0xff]);
+		}
+	}
+
+	/* The sum of two RGB colours, each component at most 255 (updateComposite(), SUM_PROJECTION) */
+	private static int mixSum(int a, int b) {
+
+		int r = (a & 0xff0000) + (b & 0xff0000), g = (a & 0xff00) + (b & 0xff00), bl = (a & 0xff) + (b & 0xff);
+		return Math.min(r, 0xff0000) | Math.min(g, 0xff00) | Math.min(bl, 0xff);
+	}
+
+	private static int mixMax(int a, int b) {
+
+		return Math.max(a & 0xff0000, b & 0xff0000) | Math.max(a & 0xff00, b & 0xff00) | Math.max(a & 0xff, b & 0xff);
+	}
+
+	private static int mixMin(int a, int b) {
+
+		return Math.min(a & 0xff0000, b & 0xff0000) | Math.min(a & 0xff00, b & 0xff00) | Math.min(a & 0xff, b & 0xff);
+	}
+
+	/* The RGB colours of the 256 display values (the LUT, as in updateComposite()) */
+	int[] compositeLut() {
+
+		if(cm == null)
+			makeDefaultColorModel();
+		if(reds == null || cm != cm2)
+			updateLutBytes();
+		int[] lut = new int[256];
+		for(int i = 0; i < 256 && i < reds.length; i++)
+			lut[i] = reds[i] | greens[i] | blues[i];
+		return lut;
+	}
+
 	// method and variables used by updateComposite()
 	byte[] create8BitImage() {
 

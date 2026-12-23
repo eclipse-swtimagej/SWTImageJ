@@ -201,6 +201,12 @@ public class SWTGraphics2D extends Graphics2D {
 	 *
 	 * @see #getRenderingHint(RenderingHints.Key)
 	 */
+	/** The SWT graphics context this Graphics2D draws on (e.g. to draw many shapes with one path). */
+	public GC getGC() {
+
+		return this.gc;
+	}
+
 	@Override
 	public void setRenderingHint(Key hintKey, Object hintValue) {
 

@@ -420,18 +420,22 @@ public class CompositeImage extends ImagePlus {
 			if(cip == null)
 				return;
 			syncChannelRanges();
-			if(active[0])
-				cip[0].updateComposite(rgbPixels, ImageProcessor.SET_FIRST_CHANNEL);
-			else {
-				int fill = projectionMode == ImageProcessor.MIN_PROJECTION ? 0xffffff : 0;
-				for(int i = 1; i < imageSize; i++)
-					rgbPixels[i] = fill;
+			/* 8 and 16 bit: all channels block by block (the same pixels as channel by channel) */
+			boolean mixed = nChannels <= cip.length && ImageProcessor.updateComposites(java.util.Arrays.copyOf(cip, nChannels), java.util.Arrays.copyOf(active, nChannels), projectionMode, rgbPixels);
+			if(!mixed) {
+				if(active[0])
+					cip[0].updateComposite(rgbPixels, ImageProcessor.SET_FIRST_CHANNEL);
+				else {
+					int fill = projectionMode == ImageProcessor.MIN_PROJECTION ? 0xffffff : 0;
+					for(int i = 1; i < imageSize; i++)
+						rgbPixels[i] = fill;
+				}
+				if(cip == null || nChannels > cip.length)
+					return;
+				for(int i = 1; i < nChannels; i++)
+					if(active[i])
+						cip[i].updateComposite(rgbPixels, projectionMode);
 			}
-			if(cip == null || nChannels > cip.length)
-				return;
-			for(int i = 1; i < nChannels; i++)
-				if(active[i])
-					cip[i].updateComposite(rgbPixels, projectionMode);
 		}
 		if(IJ.debugMode)
 			IJ.log("" + (System.nanoTime() - t0) / 1000L);
@@ -518,6 +522,16 @@ public class CompositeImage extends ImagePlus {
 			return null;
 		syncChannelRanges();
 		int projectionMode = getProjectionMode();
+		/*
+		 * 8 and 16 bit channels in memory: sampled and mixed in one pass row by row (the same
+		 * pixels as below, without a sampled copy of each channel)
+		 */
+		if(getViewportProvider() == null && !(maximum && (w > vw || h > vh)) && projectionMode != ImageProcessor.INVERT_PROJECTION) {
+			int[] rgb = new int[vw * vh];
+			ImageProcessor[] channels = java.util.Arrays.copyOf(cip, nChannels);
+			if(ImageProcessor.updateCompositesSampled(channels, java.util.Arrays.copyOf(active, nChannels), projectionMode, rgb, ij.gui.ImageCanvas.viewportColumns(x, w, vw), ij.gui.ImageCanvas.viewportRows(y, h, vh, width)))
+				return new ColorProcessor(vw, vh, rgb);
+		}
 		ImageProcessor[] vcip = new ImageProcessor[nChannels];
 		for(int i = 0; i < nChannels; i++) {
 			/* The inverted composite reads all channels */

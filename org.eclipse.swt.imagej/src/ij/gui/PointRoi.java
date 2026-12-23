@@ -310,16 +310,391 @@ public class PointRoi extends PolygonRoi {
 			ic.calculateAspectRatio();
 			fitPolygon();
 		}
-		for(int i = 0; i < nPoints; i++) {
-			if(slice == 0 || (positions != null && (slice == positions[i] || positions[i] == 0)))
-				drawPoint(g, xp2[i], yp2[i], i + 1);
+		/* Only the points in the drawn area (with the size of a point and its label around it) */
+		java.awt.Rectangle clip = g.getClipBounds();
+		if(clip == null && g instanceof org.jfree.swt.SWTGraphics2D sg && (sg.getTransform().getType() & ~AffineTransform.TYPE_TRANSLATION) == 0) {
+			/* the canvas (or the area to repaint), with a translation (smooth view) in its coordinates */
+			org.eclipse.swt.graphics.Rectangle r = sg.getGC().getClipping();
+			clip = new java.awt.Rectangle(r.x, r.y, r.width, r.height);
 		}
+		int margin = (int)Math.ceil((2 * size + 12 + (showLabels && nPoints > 1 ? 12 * fontSize : 0)) * Math.max(1.0, flattenScale));
+		int x0 = clip != null ? clip.x - margin : Integer.MIN_VALUE, y0 = clip != null ? clip.y - margin : Integer.MIN_VALUE;
+		int x1 = clip != null ? clip.x + clip.width + margin : Integer.MAX_VALUE, y1 = clip != null ? clip.y + clip.height + margin : Integer.MAX_VALUE;
+		if(!(nPoints > 100 && drawPoints(g, slice, positions, x0, y0, x1, y1)))
+			for(int i = 0; i < nPoints; i++) {
+				int x = xp2[i], y = yp2[i];
+				if(x < x0 || y < y0 || x > x1 || y > y1)
+					continue;
+				if(slice == 0 || (positions != null && (slice == positions[i] || positions[i] == 0)))
+					drawPoint(g, x, y, i + 1);
+			}
 		if(updateFullWindow) {
 			updateFullWindow = false;
 			imp.draw();
 		}
 		PointToolOptions.update();
 		flattenScale = 1.0;
+	}
+
+	/*
+	 * Many points of one colour without labels on an SWT graphics context: the same shapes as
+	 * drawPoint(), but in batches with fewer changes of the colour and stroke. A batch is drawn as soon as a
+	 * point would overlap a point of it (a grid of cells as large as a point), so overlapping
+	 * points are drawn in the same order as point by point. Returns false if not possible (then
+	 * drawPoint() draws each point).
+	 */
+	private boolean drawPoints(Graphics g, int slice, int[] positions, int x0, int y0, int x1, int y1) {
+
+		if(!(g instanceof org.jfree.swt.SWTGraphics2D sg) || (showLabels && nPoints > 1) || flattenScale > 1.0 || (nCounters > 1 && counters != null))
+			return false;
+		if(type != HYBRID && type != CROSS && type != DOT && type != CIRCLE)
+			return false;
+		if(x0 == Integer.MIN_VALUE || y0 == Integer.MIN_VALUE || x1 == Integer.MAX_VALUE || y1 == Integer.MAX_VALUE)
+			return false;
+		boolean lines = type == HYBRID || type == CROSS;
+		/* half the extent of a point (with the widest stroke) and the grid of cells */
+		int half = (lines ? size + 2 : size / 2 + 2) + 3;
+		int cell = 2 * half + 1;
+		long gw = (x1 - x0) / cell + 1, gh = (y1 - y0) / cell + 1;
+		if(gw * gh > 4_000_000)
+			return false;
+		/* the visible points (in their order) */
+		int[] vx = new int[nPoints], vy = new int[nPoints];
+		int count = 0;
+		for(int i = 0; i < nPoints; i++) {
+			int x = xp2[i], y = yp2[i];
+			if(x < x0 || y < y0 || x > x1 || y > y1)
+				continue;
+			if(!(slice == 0 || (positions != null && (slice == positions[i] || positions[i] == 0))))
+				continue;
+			vx[count] = x;
+			vy[count++] = y;
+		}
+		if(count >= LAYER_POINTS && drawPointLayer(sg, vx, vy, count, half))
+			return true;
+		int[] grid = new int[(int)(gw * gh)];
+		PointBatch batch = new PointBatch(sg, lines);
+		int batchId = 1;
+		for(int i = 0; i < count; i++) {
+			int x = vx[i], y = vy[i];
+			/* the cells of the bounding box (at most 2 x 2) */
+			int cx0 = (x - half - x0) / cell, cy0 = (y - half - y0) / cell;
+			int cx1 = (x + half - x0) / cell, cy1 = (y + half - y0) / cell;
+			cx0 = Math.max(cx0, 0);
+			cy0 = Math.max(cy0, 0);
+			cx1 = (int)Math.min(cx1, gw - 1);
+			cy1 = (int)Math.min(cy1, gh - 1);
+			boolean overlaps = false;
+			for(int cy = cy0; cy <= cy1 && !overlaps; cy++)
+				for(int cx = cx0; cx <= cx1; cx++)
+					if(grid[(int)(cy * gw + cx)] == batchId) {
+						overlaps = true;
+						break;
+					}
+			if(overlaps) {
+				batch.draw();
+				batchId++;
+			}
+			for(int cy = cy0; cy <= cy1; cy++)
+				for(int cx = cx0; cx <= cx1; cx++)
+					grid[(int)(cy * gw + cx)] = batchId;
+			batch.add(x, y);
+		}
+		batch.draw();
+		return true;
+	}
+
+	/* The buffers of the last point layer (see drawPointLayer()), used again */
+	private transient int[] layerPixels;
+	private transient byte[] layerData, layerAlpha;
+
+	/* From this number of visible points on: a point layer if it is faster (see drawPointLayer()) */
+	private static final int LAYER_POINTS = 500;
+
+	/*
+	 * Many points as one image (a layer): one point is drawn by SWT on black and on white (its
+	 * colour and coverage, in device pixels), then copied to the position of each point in a
+	 * transparent image in parallel (horizontal bands, each with all points in their order: the
+	 * same overlapping as point by point), which is drawn with one call. Returns false if not
+	 * possible (no canvas, or a monitor zoom drawn by SWT, e.g. 150 % on Windows).
+	 */
+	private boolean drawPointLayer(org.jfree.swt.SWTGraphics2D sg, int[] xs, int[] ys, int count, int half) {
+
+		ImageCanvas ic = imp != null ? imp.getCanvas() : null;
+		if(ic == null || ic.isDisposed())
+			return false;
+		int scale;
+		if(IJ.isMacOSX())
+			scale = ic.getViewportScale();
+		else if(ic.getViewportDeviceZoom() == 100)
+			scale = 1;
+		else
+			return false;
+		org.eclipse.swt.graphics.GC gc = sg.getGC();
+		org.eclipse.swt.graphics.Device device = gc.getDevice();
+		/* the area of the points in the drawn area (points) */
+		org.eclipse.swt.graphics.Rectangle clip = gc.getClipping();
+		int minX = Integer.MAX_VALUE, minY = Integer.MAX_VALUE, maxX = Integer.MIN_VALUE, maxY = Integer.MIN_VALUE;
+		for(int i = 0; i < count; i++) {
+			minX = Math.min(minX, xs[i]);
+			maxX = Math.max(maxX, xs[i]);
+			minY = Math.min(minY, ys[i]);
+			maxY = Math.max(maxY, ys[i]);
+		}
+		/* one point more around the drawn area: with a fractional translation (smooth view) its border lies between two points */
+		int lx0 = Math.max(clip.x - 1, minX - half), ly0 = Math.max(clip.y - 1, minY - half);
+		int lx1 = Math.min(clip.x + clip.width + 1, maxX + half + 1), ly1 = Math.min(clip.y + clip.height + 1, maxY + half + 1);
+		if(lx1 <= lx0 || ly1 <= ly0)
+			return true;
+		int w = (lx1 - lx0) * scale, h = (ly1 - ly0) * scale;
+		/*
+		 * The layer costs about 1.5 ns per device pixel (creating the image), drawing a point
+		 * directly about 2 us (measured on macOS): a layer for at least 1 point per 1000 pixels
+		 */
+		if((long)count * 1000 < (long)w * h)
+			return false;
+		int[] sprite = pointSprite(gc, half, scale);
+		if(sprite == null)
+			return false;
+		int sw = (2 * half + 1) * scale;
+		/* the points copied to the layer (premultiplied ARGB), in bands of rows in parallel */
+		int n = w * h;
+		/* the buffers of the previous layer again (cleared): no new 40 MB for each frame of a large canvas */
+		if(layerPixels == null || layerPixels.length < n || layerPixels.length > 2 * n) {
+			layerPixels = new int[n];
+			layerData = new byte[n * 4];
+			layerAlpha = new byte[n];
+		} else
+			ImageProcessor.forRange(n, (from, to) -> java.util.Arrays.fill(layerPixels, from, to, 0));
+		int[] layer = layerPixels;
+		int bands = Math.max(1, Math.min(h / 8, Runtime.getRuntime().availableProcessors() * 4));
+		java.util.function.IntConsumer band = b -> {
+			int r0 = (int)((long)b * h / bands), r1 = (int)((long)(b + 1) * h / bands);
+			for(int i = 0; i < count; i++) {
+				int py = (ys[i] - half - ly0) * scale;
+				if(py >= r1 || py + sw <= r0)
+					continue;
+				int px = (xs[i] - half - lx0) * scale;
+				int sy0 = Math.max(r0 - py, 0), sy1 = Math.min(r1 - py, sw);
+				int sx0 = Math.max(-px, 0), sx1 = Math.min(w - px, sw);
+				for(int sy = sy0; sy < sy1; sy++) {
+					int si = sy * sw, di = (py + sy) * w + px;
+					for(int sx = sx0; sx < sx1; sx++) {
+						int src = sprite[si + sx];
+						int a = src >>> 24;
+						if(a == 0)
+							continue;
+						if(a == 255)
+							layer[di + sx] = src;
+						else {
+							int d = layer[di + sx], inv = 255 - a;
+							int da = a + ((d >>> 24) * inv + 127) / 255;
+							int dr = ((src >> 16) & 0xff) + (((d >> 16) & 0xff) * inv + 127) / 255;
+							int dg = ((src >> 8) & 0xff) + (((d >> 8) & 0xff) * inv + 127) / 255;
+							int db = (src & 0xff) + ((d & 0xff) * inv + 127) / 255;
+							layer[di + sx] = Math.min(da, 255) << 24 | Math.min(dr, 255) << 16 | Math.min(dg, 255) << 8 | Math.min(db, 255);
+						}
+					}
+				}
+			}
+		};
+		if(count >= 20000 || (long)w * h >= ImageProcessor.PARALLEL_PIXELS)
+			java.util.stream.IntStream.range(0, bands).parallel().forEach(band);
+		else
+			for(int b = 0; b < bands; b++)
+				band.accept(b);
+		/* the image data: 32 bit (big endian, copied unchanged by SWT on macOS) with the alpha */
+		byte[] data = layerData.length == n * 4 ? layerData : java.util.Arrays.copyOf(layerData, n * 4);
+		byte[] alpha = layerAlpha.length == n ? layerAlpha : java.util.Arrays.copyOf(layerAlpha, n);
+		ImageProcessor.forRange(n, (from, to) -> {
+			for(int i = from; i < to; i++) {
+				int c = layer[i];
+				int a = c >>> 24;
+				int k = i * 4;
+				if(a == 0) {
+					data[k + 1] = data[k + 2] = data[k + 3] = 0;
+					alpha[i] = 0;
+					continue;
+				}
+				if(a == 255) {
+					data[k + 1] = (byte)(c >> 16);
+					data[k + 2] = (byte)(c >> 8);
+					data[k + 3] = (byte)c;
+				} else {
+					/* straight colours (SWT premultiplies them itself) */
+					data[k + 1] = (byte)Math.min(255, (((c >> 16) & 0xff) * 255 + a / 2) / a);
+					data[k + 2] = (byte)Math.min(255, (((c >> 8) & 0xff) * 255 + a / 2) / a);
+					data[k + 3] = (byte)Math.min(255, ((c & 0xff) * 255 + a / 2) / a);
+				}
+				alpha[i] = (byte)a;
+			}
+		});
+		org.eclipse.swt.graphics.ImageData id = new org.eclipse.swt.graphics.ImageData(w, h, 32, new org.eclipse.swt.graphics.PaletteData(0xff0000, 0xff00, 0xff), 4, data);
+		id.alphaData = alpha;
+		org.eclipse.swt.graphics.Image image = new org.eclipse.swt.graphics.Image(device, id);
+		int gcAlpha = gc.getAlpha();
+		try {
+			gc.setAlpha(255);
+			/* device pixels: drawn at 1/scale of the size (macOS maps them 1:1, see ImageCanvas.getViewportScale()) */
+			gc.drawImage(image, 0, 0, w, h, lx0, ly0, w / scale, h / scale);
+		} finally {
+			gc.setAlpha(gcAlpha);
+			image.dispose();
+		}
+		return true;
+	}
+
+	/*
+	 * One point drawn by drawPoint() in the centre of (2 * half + 1) points (scale device pixels
+	 * each), as premultiplied ARGB: drawn on black (the colour) and on white (the coverage:
+	 * the difference), with the drawing attributes of gc. null if not possible.
+	 */
+	private int[] pointSprite(org.eclipse.swt.graphics.GC gc, int half, int scale) {
+
+		int sw = (2 * half + 1) * scale;
+		org.eclipse.swt.graphics.Device device = gc.getDevice();
+		int sp = 2 * half + 1; // points
+		int[][] rgb = new int[2][];
+		for(int k = 0; k < 2; k++) {
+			int background = k == 0 ? org.eclipse.swt.SWT.COLOR_BLACK : org.eclipse.swt.SWT.COLOR_WHITE;
+			/* drawn at the device zoom as on the canvas (an SWT transform would shift thin lines) */
+			org.eclipse.swt.graphics.Image img = new org.eclipse.swt.graphics.Image(device, (org.eclipse.swt.graphics.ImageGcDrawer)(sgc, iw, ih) -> {
+				sgc.setBackground(device.getSystemColor(background));
+				sgc.fillRectangle(0, 0, iw, ih);
+				sgc.setAntialias(gc.getAntialias());
+				org.jfree.swt.SWTGraphics2D g2 = new org.jfree.swt.SWTGraphics2D(sgc);
+				sgc.setLineAttributes(gc.getLineAttributes());
+				drawPoint(g2, half, half, 1);
+				g2.dispose();
+			}, sp, sp);
+			try {
+				org.eclipse.swt.graphics.ImageData d = img.getImageData(100 * scale);
+				if(d.width != sw || d.height != sw)
+					return null;
+				int[] px = new int[sw * sw];
+				for(int y = 0; y < sw; y++)
+					for(int x = 0; x < sw; x++) {
+						org.eclipse.swt.graphics.RGB c = d.palette.getRGB(d.getPixel(x, y));
+						px[y * sw + x] = c.red << 16 | c.green << 8 | c.blue;
+					}
+				rgb[k] = px;
+			} finally {
+				img.dispose();
+			}
+		}
+		int[] sprite = new int[sw * sw];
+		for(int i = 0; i < sprite.length; i++) {
+			int b = rgb[0][i], wh = rgb[1][i];
+			int cover = 0;
+			for(int sh = 0; sh < 24; sh += 8)
+				cover += 255 - (((wh >> sh) & 0xff) - ((b >> sh) & 0xff));
+			int a = Math.max(0, Math.min(255, (cover + 1) / 3));
+			int r = Math.min(a, (b >> 16) & 0xff), g = Math.min(a, (b >> 8) & 0xff), bl = Math.min(a, b & 0xff);
+			sprite[i] = a << 24 | r << 16 | g << 8 | bl;
+		}
+		return sprite;
+	}
+
+	/*
+	 * Points collected for drawing (see drawPoints()): all lines, then all fills, then all
+	 * outlines, each with the colour and stroke set once, with the same calls on the GC as
+	 * SWTGraphics2D makes for drawPoint()
+	 */
+	private final class PointBatch {
+
+		final org.jfree.swt.SWTGraphics2D g;
+		final org.eclipse.swt.graphics.GC gc;
+		final Color color;
+		final boolean lines, fills, outlines;
+		final int size2 = size / 2, scaledSize = (int)Math.round(size + 1);
+		int[] xs = new int[256], ys = new int[256];
+		int count;
+
+		PointBatch(org.jfree.swt.SWTGraphics2D g, boolean lines) {
+
+			this.g = g;
+			gc = g.getGC();
+			Color c = strokeColor != null ? strokeColor : ROIColor;
+			if(!overlay && isActiveOverlayRoi())
+				c = c == Color.cyan ? Color.magenta : Color.cyan;
+			color = c;
+			this.lines = lines;
+			fills = type == HYBRID || type == DOT;
+			outlines = ((size > TINY || type == DOT) && fills) || type == CIRCLE;
+		}
+
+		void add(int x, int y) {
+
+			if(count == xs.length) {
+				xs = Arrays.copyOf(xs, 2 * count);
+				ys = Arrays.copyOf(ys, 2 * count);
+			}
+			xs[count] = x;
+			ys[count++] = y;
+		}
+
+		/* Draws the collected points in the order of drawPoint() and starts a new batch */
+		void draw() {
+
+			if(count == 0)
+				return;
+			if(lines) {
+				g.setColor(type == HYBRID ? Color.white : color);
+				if(size > XXL)
+					g.setStroke(fivePixelsWide);
+				else if(size > LARGE)
+					g.setStroke(threePixelsWide);
+				int d = size + 2;
+				for(int i = 0; i < count; i++) {
+					int x = xs[i], y = ys[i];
+					gc.drawLine(x - d, y, x + d, y);
+					gc.drawLine(x, y - d, x, y + d);
+				}
+			}
+			if(type != CROSS && size > SMALL)
+				g.setRenderingHint(RenderingHints.KEY_ANTIALIASING, RenderingHints.VALUE_ANTIALIAS_ON);
+			if(fills) {
+				g.setColor(color);
+				if(size > LARGE)
+					g.setStroke(onePixelWide);
+				/* as fillOval() and fillRect() of SWTGraphics2D: the background is the colour */
+				org.eclipse.swt.graphics.Color background = gc.getBackground();
+				gc.setBackground(gc.getForeground());
+				for(int i = 0; i < count; i++) {
+					int x = xs[i], y = ys[i];
+					if(size > LARGE && type == DOT)
+						gc.fillOval(x - size2, y - size2, size - 1, size - 1);
+					else if(size > LARGE && type == HYBRID)
+						gc.fillRectangle(x - (size2 - 2), y - (size2 - 2), size - 4, size - 4);
+					else if(size > SMALL && type == HYBRID)
+						gc.fillRectangle(x - (size2 - 1), y - (size2 - 1), size - 2, size - 2);
+					else
+						gc.fillRectangle(x - size2, y - size2, size, size);
+				}
+				gc.setBackground(background);
+			}
+			if(outlines) {
+				if(type == CIRCLE) {
+					g.setColor(color);
+					if(size > LARGE)
+						g.setStroke(twoPixelsWide);
+				} else
+					g.setColor(Color.black);
+				/* as drawOval() of SWTGraphics2D (width and height - 1) */
+				for(int i = 0; i < count; i++) {
+					int x = xs[i], y = ys[i];
+					if(type == CIRCLE)
+						gc.drawOval(x - scaledSize / 2, y - scaledSize / 2, scaledSize - 1, scaledSize - 1);
+					else if(size > LARGE && type == HYBRID)
+						gc.drawOval(x - (size2 - 1), y - (size2 - 1), size - 4, size - 4);
+					else if(size > SMALL && type == HYBRID)
+						gc.drawOval(x - size2, y - size2, size - 2, size - 2);
+					else
+						gc.drawOval(x - (size2 + 1), y - (size2 + 1), size, size);
+				}
+			}
+			count = 0;
+		}
 	}
 
 	void drawPoint(Graphics g, int x, int y, int n) {
@@ -1177,6 +1552,8 @@ public class PointRoi extends PolygonRoi {
 	public synchronized Object clone() {
 
 		PointRoi r = (PointRoi)super.clone();
+		r.layerPixels = null; // its own layer buffers
+		r.layerData = r.layerAlpha = null;
 		if(counters != null) {
 			r.counters = new short[counters.length];
 			for(int i = 0; i < counters.length; i++)
