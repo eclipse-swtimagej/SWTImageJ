@@ -2907,6 +2907,15 @@ public class ImageCanvas extends Canvas implements MouseListener, MouseWheelList
 		return true;
 	}
 
+	/**
+	 * The current wheel event comes from a trackpad (or another device with precise deltas,
+	 * not from the steps of a mouse wheel). Only known on macOS (false elsewhere).
+	 */
+	public static boolean isTrackpadScroll() {
+
+		return SmoothView.PreciseScroll.current() != null;
+	}
+
 	/** The smooth view is used (option, not for plots, histograms and the chart view). */
 	boolean smoothAllowed() {
 
