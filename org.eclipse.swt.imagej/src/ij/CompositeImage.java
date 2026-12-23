@@ -673,12 +673,7 @@ public class CompositeImage extends ImagePlus {
 			imageSource = new MemoryImageSource(width, height, rgbCM, rgbPixels, 0, width);
 			imageSource.setAnimated(true);
 			imageSource.setFullBufferUpdates(true);
-			PaletteData palette = new PaletteData(0xff0000, 0xff00, 0xff);
-			/* ImageData */
-			ImageData currentImageData = new ImageData(width, height, 32, palette);
-			currentImageData.setPixels(0, 0, width * height, rgbPixels, 0);
-			// Constructs a new direct palette given the red, green and blue masks.
-			swtImage = new org.eclipse.swt.graphics.Image(device, currentImageData);
+			swtImage = new org.eclipse.swt.graphics.Image(device, rgbImageData());
 			newPixels = false;
 		} else if(newPixels) {
 			imageSource.newPixels(rgbPixels, rgbCM, 0, width);
@@ -715,6 +710,20 @@ public class CompositeImage extends ImagePlus {
 			});
 	}
 
+	/*
+	 * The image data of the mixed RGB pixels as in ColorProcessor.createSwtImageData(): 32 bit
+	 * (big endian), which SWT copies unchanged on macOS (24 bit with setPixels() is converted
+	 * pixel by pixel, several times slower). Copied in parallel blocks for large images.
+	 */
+	private ImageData rgbImageData() {
+
+		int size = width * height;
+		byte[] data = new byte[size * 4];
+		int[] rgb = rgbPixels;
+		ImageProcessor.forRange(size, (from, to) -> java.nio.ByteBuffer.wrap(data, from * 4, (to - from) * 4).order(java.nio.ByteOrder.BIG_ENDIAN).asIntBuffer().put(rgb, from, to - from));
+		return new ImageData(width, height, 32, new PaletteData(0xff0000, 0xff00, 0xff), 4, data);
+	}
+
 	void createImageSwt() {
 
 		/*
@@ -749,14 +758,7 @@ public class CompositeImage extends ImagePlus {
 		if(rgbSwtImage == null) {
 			// int[] pixels = new int[width * height];
 			// rgb.get(pixels);
-			PaletteData palette = new PaletteData(0xff0000, 0xff00, 0xff);
-			/* ImageData */
-			ImageData currentImageData = new ImageData(width, height, 24, palette);
-			// ImageData currentImageData = new ImageData(width, height, 24,
-			// new PaletteData(0xFF0000, 0x00FF00, 0x0000FF));
-			currentImageData.setPixels(0, 0, width * height, rgbPixels, 0);
-			// Constructs a new direct palette given the red, green and blue masks.
-			rgbSwtImage = new org.eclipse.swt.graphics.Image(Display.getDefault(), currentImageData);
+			rgbSwtImage = new org.eclipse.swt.graphics.Image(Display.getDefault(), rgbImageData());
 		}
 		swtImage = rgbSwtImage;
 	}
