@@ -457,6 +457,31 @@ public class PointRoi extends PolygonRoi {
 		if(sprite == null)
 			return false;
 		int sw = (2 * half + 1) * scale;
+		/*
+		 * The visible pixels of the point as runs in each row: start, end and whether all are
+		 * opaque (copied as a block), so the transparent pixels around the shape cost nothing
+		 */
+		int[][] runs = new int[sw][];
+		for(int y = 0; y < sw; y++) {
+			int[] r = new int[3 * sw];
+			int k = 0;
+			for(int x = 0; x < sw;) {
+				int a = sprite[y * sw + x] >>> 24;
+				if(a == 0) {
+					x++;
+					continue;
+				}
+				boolean opaque = a == 255;
+				int x2 = x + 1;
+				while(x2 < sw && (sprite[y * sw + x2] >>> 24 == 255) == opaque && sprite[y * sw + x2] >>> 24 != 0)
+					x2++;
+				r[k++] = x;
+				r[k++] = x2;
+				r[k++] = opaque ? 1 : 0;
+				x = x2;
+			}
+			runs[y] = java.util.Arrays.copyOf(r, k);
+		}
 		/* the points copied to the layer (premultiplied ARGB), in bands of rows in parallel */
 		int n = w * h;
 		/* the buffers of the previous layer again (cleared): no new 40 MB for each frame of a large canvas */
@@ -479,14 +504,19 @@ public class PointRoi extends PolygonRoi {
 				int sx0 = Math.max(-px, 0), sx1 = Math.min(w - px, sw);
 				for(int sy = sy0; sy < sy1; sy++) {
 					int si = sy * sw, di = (py + sy) * w + px;
-					for(int sx = sx0; sx < sx1; sx++) {
-						int src = sprite[si + sx];
-						int a = src >>> 24;
-						if(a == 0)
+					int[] r = runs[sy];
+					for(int k = 0; k < r.length; k += 3) {
+						int rx0 = Math.max(r[k], sx0), rx1 = Math.min(r[k + 1], sx1);
+						if(rx0 >= rx1)
 							continue;
-						if(a == 255)
-							layer[di + sx] = src;
-						else {
+						if(r[k + 2] == 1) {
+							System.arraycopy(sprite, si + rx0, layer, di + rx0, rx1 - rx0);
+							continue;
+						}
+						/* partly covered pixels: blended over the points below (premultiplied) */
+						for(int sx = rx0; sx < rx1; sx++) {
+							int src = sprite[si + sx];
+							int a = src >>> 24;
 							int d = layer[di + sx], inv = 255 - a;
 							int da = a + ((d >>> 24) * inv + 127) / 255;
 							int dr = ((src >> 16) & 0xff) + (((d >> 16) & 0xff) * inv + 127) / 255;
@@ -657,17 +687,17 @@ public class PointRoi extends PolygonRoi {
 				g.setColor(color);
 				if(size > LARGE)
 					g.setStroke(onePixelWide);
-				/* as fillOval() and fillRect() of SWTGraphics2D: the background is the colour */
+				/* as drawPoint() with SWTGraphics2D (ovals as large as with Java2D): the background is the colour */
 				org.eclipse.swt.graphics.Color background = gc.getBackground();
 				gc.setBackground(gc.getForeground());
 				for(int i = 0; i < count; i++) {
 					int x = xs[i], y = ys[i];
 					if(size > LARGE && type == DOT)
-						gc.fillOval(x - size2, y - size2, size - 1, size - 1);
+						gc.fillOval(x - size2, y - size2, size, size);
 					else if(size > LARGE && type == HYBRID)
-						gc.fillRectangle(x - (size2 - 2), y - (size2 - 2), size - 4, size - 4);
+						gc.fillOval(x - (size2 - 1), y - (size2 - 1), size - 3, size - 3);
 					else if(size > SMALL && type == HYBRID)
-						gc.fillRectangle(x - (size2 - 1), y - (size2 - 1), size - 2, size - 2);
+						gc.fillOval(x - size2, y - size2, size - 1, size - 1);
 					else
 						gc.fillRectangle(x - size2, y - size2, size, size);
 				}
@@ -680,17 +710,17 @@ public class PointRoi extends PolygonRoi {
 						g.setStroke(twoPixelsWide);
 				} else
 					g.setColor(Color.black);
-				/* as drawOval() of SWTGraphics2D (width and height - 1) */
+				/* the outlines as large as with Java2D (see drawPoint()) */
 				for(int i = 0; i < count; i++) {
 					int x = xs[i], y = ys[i];
 					if(type == CIRCLE)
-						gc.drawOval(x - scaledSize / 2, y - scaledSize / 2, scaledSize - 1, scaledSize - 1);
+						gc.drawOval(x - scaledSize / 2, y - scaledSize / 2, scaledSize, scaledSize);
 					else if(size > LARGE && type == HYBRID)
-						gc.drawOval(x - (size2 - 1), y - (size2 - 1), size - 4, size - 4);
+						gc.drawOval(x - (size2 - 1), y - (size2 - 1), size - 3, size - 3);
 					else if(size > SMALL && type == HYBRID)
-						gc.drawOval(x - size2, y - size2, size - 2, size - 2);
+						gc.drawOval(x - size2, y - size2, size - 1, size - 1);
 					else
-						gc.drawOval(x - (size2 + 1), y - (size2 + 1), size, size);
+						gc.drawOval(x - (size2 + 1), y - (size2 + 1), size + 1, size + 1);
 				}
 			}
 			count = 0;
@@ -700,6 +730,8 @@ public class PointRoi extends PolygonRoi {
 	void drawPoint(Graphics g, int x, int y, int n) {
 
 		int size2 = size / 2;
+		/* SWTGraphics2D draws and fills ovals one pixel smaller than Java2D: as large as in ImageJ */
+		int o = g instanceof org.jfree.swt.SWTGraphics2D ? 1 : 0;
 		boolean colorSet = false;
 		Graphics2D g2d = (Graphics2D)g;
 		AffineTransform saveXform = null;
@@ -741,12 +773,16 @@ public class PointRoi extends PolygonRoi {
 			}
 			if(size > LARGE)
 				g2d.setStroke(onePixelWide);
+			/*
+			 * Hybrid: a round fill in the box of its black circle below (the square of ImageJ
+			 * stuck out of the circle from size LARGE on)
+			 */
 			if(size > LARGE && type == DOT)
-				g.fillOval(x - size2, y - size2, size, size);
+				g.fillOval(x - size2, y - size2, size + o, size + o);
 			else if(size > LARGE && type == HYBRID)
-				g.fillRect(x - (size2 - 2), y - (size2 - 2), size - 4, size - 4);
+				g.fillOval(x - (size2 - 1), y - (size2 - 1), size - 3 + o, size - 3 + o);
 			else if(size > SMALL && type == HYBRID)
-				g.fillRect(x - (size2 - 1), y - (size2 - 1), size - 2, size - 2);
+				g.fillOval(x - size2, y - size2, size - 1 + o, size - 1 + o);
 			else
 				g.fillRect(x - size2, y - size2, size, size);
 		}
@@ -775,18 +811,18 @@ public class PointRoi extends PolygonRoi {
 		if((size > TINY || type == DOT) && (type == HYBRID || type == DOT)) {
 			g.setColor(Color.black);
 			if(size > LARGE && type == HYBRID)
-				g.drawOval(x - (size2 - 1), y - (size2 - 1), size - 3, size - 3);
+				g.drawOval(x - (size2 - 1), y - (size2 - 1), size - 3 + o, size - 3 + o);
 			else if(size > SMALL && type == HYBRID)
-				g.drawOval(x - size2, y - size2, size - 1, size - 1);
+				g.drawOval(x - size2, y - size2, size - 1 + o, size - 1 + o);
 			else
-				g.drawOval(x - (size2 + 1), y - (size2 + 1), size + 1, size + 1);
+				g.drawOval(x - (size2 + 1), y - (size2 + 1), size + 1 + o, size + 1 + o);
 		}
 		if(type == CIRCLE) {
 			int scaledSize = (int)Math.round(size + 1);
 			g.setColor(color);
 			if(size > LARGE)
 				g2d.setStroke(twoPixelsWide);
-			g.drawOval(x - scaledSize / 2, y - scaledSize / 2, scaledSize, scaledSize);
+			g.drawOval(x - scaledSize / 2, y - scaledSize / 2, scaledSize + o, scaledSize + o);
 		}
 		if(saveXform != null)
 			g2d.setTransform(saveXform);
