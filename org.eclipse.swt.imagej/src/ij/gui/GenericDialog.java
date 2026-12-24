@@ -1039,6 +1039,7 @@ public class GenericDialog implements WindowSwt, org.eclipse.swt.events.ModifyLi
 				checkbox = new Vector(12);
 			if(headings != null) {
 				org.eclipse.swt.graphics.Font font = new org.eclipse.swt.graphics.Font(Display.getDefault(), new FontData("SansSerif", 12, SWT.BOLD));
+				panel.addDisposeListener(_ -> font.dispose()); // the font of the headings with the panel
 				for(int i = 0; i < columns; i++) {
 					if(i > headings.length - 1 || headings[i] == null)
 						new Label(panel, SWT.NONE).setText("");

@@ -145,6 +145,7 @@ public class LutViewer implements PlugInFilter {
 			
 		});
 		gc.dispose();
+		img.dispose(); // the ImagePlus has a copy of its pixels
 	}
 	private int scaledX(double x, int xMargin, int width, int mapSize) {
 		return xMargin + (int)Math.round(0.5 + (x+0.5)*width*(1.0/mapSize));

@@ -188,6 +188,7 @@ public class MemoryMonitor extends PlugInFrame {
 			gc.setFont(font);
 			updatePlot(gc);
 			addText(gc);
+			gc.dispose(); // the GC of the image (created with every paint)
 			evt.gc.drawImage(image, 0, 0);
 			image.dispose();
 			font.dispose();

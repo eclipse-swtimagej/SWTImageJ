@@ -4962,6 +4962,12 @@ public class Functions implements MacroConstants, Measurements {
 				interp.getRightParen();
 				/* Changed for SWT! */
 				gd.addMessage(msg, font, colorSwt);
+				if(font != null) {
+					/* The font of the message size with the message */
+					org.eclipse.swt.graphics.Font messageFont = font;
+					org.eclipse.swt.widgets.Label message = gd.getMessage();
+					Display.getDefault().syncExec(() -> message.addDisposeListener(_ -> messageFont.dispose()));
+				}
 			} else if(name.equals("addHelp")) {
 				gd.addHelp(getStringArg());
 			} else if(name.equals("addChoice")) {

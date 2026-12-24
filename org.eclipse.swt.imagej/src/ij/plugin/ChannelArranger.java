@@ -340,7 +340,7 @@ class ThumbnailsCanvas extends Canvas implements MouseListener, MouseMoveListene
 		osg.drawString("Old:", 6, y1);
 		y1 += (iconSize + separatorY);
 		osg.drawString("New:", 6, y1);
-		// osg.dispose();
+		osg.dispose(); // the GC of the buffer image (created with every paint)
 		if (os == null)
 			return;
 		gc.drawImage(os, 0, 0);

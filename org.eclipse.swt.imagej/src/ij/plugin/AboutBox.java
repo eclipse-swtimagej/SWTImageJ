@@ -47,6 +47,7 @@ public class AboutBox implements PlugIn {
 		if(img != null) {
 			ImagePlus sImp = new ImagePlus("", img);
 			ip = sImp.getProcessor();
+			img.dispose(); // the ImagePlus has a copy of its pixels
 		}
 		if(ip == null)
 			ip = new ColorProcessor(55, 45);

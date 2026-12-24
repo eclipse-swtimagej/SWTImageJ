@@ -728,6 +728,7 @@ public class Slicer implements PlugIn, ModifyListener, SelectionListener {
 				// RenderingHints.VALUE_ANTIALIAS_ON);
 				gc.setForeground(lineColor);
 				gc.drawLine(ic.screenX((int)(x1 + 0.5)), ic.screenY((int)(y1 + 0.5)), ic.screenX((int)(x2 + 0.5)), ic.screenY((int)(y2 + 0.5)));
+				gc.dispose();
 			}
 		});
 	}

@@ -469,6 +469,9 @@ public class PlotDialog implements DialogListener {
 			org.eclipse.swt.graphics.Font smallFont = new org.eclipse.swt.graphics.Font(Display.getDefault(),
 					new FontData("SansSerif", 10, SWT.NORMAL));
 			gd.addMessage("Labels support !!sub-!! and ^^superscript^^", smallFont, ij.swt.Color.gray);
+			/* The font with its message */
+			org.eclipse.swt.widgets.Label message = gd.getMessage();
+			Display.getDefault().syncExec(() -> message.addDisposeListener(_ -> smallFont.dispose()));
 		}
 		if (dialogType == LEGEND) {
 			Font legendFont = plot.getFont('l');

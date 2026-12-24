@@ -1314,12 +1314,18 @@ public class ImageJ implements ImageObserver, ShellListener, org.eclipse.swt.eve
 		commandName = name;
 	}
 
+	private org.eclipse.swt.graphics.Font statusFont;
+
 	public void resize() {
 
 		double scale = Prefs.getGuiScale();
 		toolbar.init();
-		org.eclipse.swt.graphics.Font font = new org.eclipse.swt.graphics.Font(Display.getDefault(), new FontData("SansSerif", 13, SWT.NORMAL));
-		statusLine.setFont(font);
+		/* A new font for the status line, the font before is disposed */
+		org.eclipse.swt.graphics.Font old = statusFont;
+		statusFont = new org.eclipse.swt.graphics.Font(Display.getDefault(), new FontData("SansSerif", 13, SWT.NORMAL));
+		statusLine.setFont(statusFont);
+		if(old != null && !old.isDisposed())
+			old.dispose();
 		progressBar.init((int)(ProgressBar.WIDTH * scale), (int)(ProgressBar.HEIGHT));
 		shell.layout();
 	}

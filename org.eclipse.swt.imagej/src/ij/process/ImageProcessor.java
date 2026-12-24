@@ -2725,7 +2725,12 @@ public abstract class ImageProcessor implements Cloneable {
 	 */
 	public org.eclipse.swt.graphics.ImageData createSwtImageData() {
 
-		return createSwtImage().getImageData(100);
+		org.eclipse.swt.graphics.Image image = createSwtImage();
+		try {
+			return image.getImageData(100);
+		} finally {
+			image.dispose(); // only the data is needed
+		}
 	}
 
 	/* The image data of 8-bit display pixels with an indexed colour model (see createSwtImageData()) */

@@ -256,10 +256,7 @@ public class CompositeImage extends ImagePlus {
 
 		if(win == null) {
 			img = null;
-			if(imgSwt != null && !imgSwt.isDisposed()) {
-				// imgSwt.dispose();
-			}
-			imgSwt = null;
+			releaseDisplayImage(); // not displayed: the image before (not the composite images)
 			return;
 		}
 		updateImage();
@@ -325,11 +322,7 @@ public class CompositeImage extends ImagePlus {
 			}
 			if(ip != null && full) {
 				// img = ip.createImage();
-				/*
-				 * if (imgSwt != null && !imgSwt.isDisposed()) {
-				 * imgSwt.dispose();
-				 * }
-				 */
+				releaseDisplayImage(); // the image before (not the composite images)
 				imgSwt = ip.createSwtImage();
 			}
 			return;
@@ -344,11 +337,7 @@ public class CompositeImage extends ImagePlus {
 			}
 			if(ip != null && full) {
 				// img = ip.createImage();
-				/*
-				 * if (imgSwt != null && !imgSwt.isDisposed()) {
-				 * imgSwt.dispose();
-				 * }
-				 */
+				releaseDisplayImage(); // the image before (not the composite images)
 				imgSwt = ip.createSwtImage();
 			}
 			return;
@@ -481,7 +470,7 @@ public class CompositeImage extends ImagePlus {
 		syncChannels = false;
 	}
 
-	/* A large image: the SWT image of the whole image (created on request) is outdated */
+	/* The SWT image of the whole image is outdated (a large image: created on request); the composite images are disposed with their own updates */
 	private void releaseDisplayImage() {
 
 		org.eclipse.swt.graphics.Image old = imgSwt;
