@@ -1473,8 +1473,15 @@ public class Roi extends Object implements Cloneable, java.io.Serializable, Iter
 			return;
 		x += dx;
 		y += dy;
-		if(bounds != null)
+		if(bounds != null) {
+			/* setLocation resets the previous place: kept to repaint it (else traces remain, e.g., of a TextRoi) */
+			int ox = oldX, oy = oldY, ow = oldWidth, oh = oldHeight;
 			setLocation(bounds.x + dx, bounds.y + dy);
+			oldX = ox;
+			oldY = oy;
+			oldWidth = ow;
+			oldHeight = oh;
+		}
 		boolean isImageRoi = this instanceof ImageRoi;
 		if(clipboard == null && type == RECTANGLE && !isImageRoi) {
 			if(x < 0)
