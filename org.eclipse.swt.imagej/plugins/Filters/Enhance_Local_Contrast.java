@@ -136,6 +136,7 @@ public class Enhance_Local_Contrast implements PlugIn
 		}
 	}
 	
+	
 	/**
 	 * Process and {@link ImagePlus} with a given set of parameters including
 	 * the bounding box and mask.
