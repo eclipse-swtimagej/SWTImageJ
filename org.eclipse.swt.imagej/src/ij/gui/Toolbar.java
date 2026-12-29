@@ -140,6 +140,10 @@ public class Toolbar extends org.eclipse.swt.widgets.Canvas implements PaintList
 	private static int scale = 1;
 	private static int buttonWidth;
 	private static int buttonHeight;
+	/* The additional height of the buttons (see ButtonPainter) */
+	private static int extraHeight;
+	/* The height hint of the layout without the additional height */
+	private int defaultHeightHint = -1;
 	private static int gapSize;
 	private static int offset;
 	org.eclipse.swt.graphics.Color bg = ij.swt.Color.backGround;
@@ -202,8 +206,28 @@ public class Toolbar extends org.eclipse.swt.widgets.Canvas implements PaintList
 			buttonHeight = BUTTON_HEIGHT;
 			offset = OFFSET;
 		}
+		int extra = 0;
+		extraHeight = 0;
+		if (buttonPainter != null) {
+			try {
+				extra = Math.max(0, (int) Math.round(buttonPainter.extraWidth() * Math.max(1.0, dscale)));
+				extraHeight = Math.max(0, (int) Math.round(buttonPainter.extraHeight() * Math.max(1.0, dscale)));
+			} catch (RuntimeException e) {
+				extra = 0;
+				extraHeight = 0;
+			}
+		}
+		buttonWidth += extra;
+		buttonHeight += extraHeight;
+		offset += extra / 2;
+		/* The height of the layout (the canvas has a fixed height hint) */
+		if (getLayoutData() instanceof org.eclipse.swt.layout.GridData gd) {
+			if (defaultHeightHint < 0)
+				defaultHeightHint = gd.heightHint;
+			gd.heightHint = extraHeight > 0 ? Math.max(defaultHeightHint, buttonHeight + 1) : defaultHeightHint;
+		}
 		gapSize = GAP_SIZE;
-		ps = new Dimension(buttonWidth * NUM_BUTTONS - (buttonWidth - gapSize), buttonHeight);
+		ps = new Dimension(buttonWidth * NUM_BUTTONS - (buttonWidth - gapSize) + nExtraTools * buttonWidth, buttonHeight);
 	}
 
 	/* Recreate the popup menus if the shell has been disposed or the toolbar was moved to another shell! */
@@ -402,6 +426,109 @@ public class Toolbar extends org.eclipse.swt.widgets.Canvas implements PaintList
 	}
 
 	/** Returns a reference to the ImageJ toolbar. */
+	/**
+	 * Gives the colors of the tool icons. Disabled by default: all built-in tools
+	 * are drawn with the foreground color of the control.
+	 */
+	public interface ToolColors {
+
+		/**
+		 * Returns the outline color and optionally a fill color (for the shapes of
+		 * the selection tools and the lens of the magnifier) of a tool, or null for
+		 * the default color.
+		 * 
+		 * @param tool the tool (e.g., {@link Toolbar#RECTANGLE})
+		 * @param dark true if the background of the toolbar is dark
+		 */
+		Color[] colors(int tool, boolean dark);
+	}
+
+	/**
+	 * Paints the background of a tool button instead of the classic 3D
+	 * rectangle. Disabled by default.
+	 */
+	public interface ButtonPainter {
+
+		/**
+		 * Paints the background of a button.
+		 * 
+		 * @param gc      the graphics context of the toolbar
+		 * @param tool    the tool of the button
+		 * @param down    true if the tool is selected
+		 * @param dark    true if the background of the toolbar is dark
+		 * @param outline the outline color of the icon (e.g., to tint the button)
+		 */
+		void paint(GC gc, int x, int y, int width, int height, int tool, boolean down, boolean dark, Color outline);
+
+		/**
+		 * Returns the additional width of a button (unscaled pixels, e.g., for buttons
+		 * with rounded corners). The icons stay centered.
+		 */
+		default int extraWidth() {
+
+			return 0;
+		}
+
+		/**
+		 * Returns the additional height of a button (unscaled pixels, e.g., to keep
+		 * the proportions of wider buttons). The icons stay centered.
+		 */
+		default int extraHeight() {
+
+			return 0;
+		}
+
+		/**
+		 * Paints one background for all buttons (the built-in and the macro tools
+		 * with the gap between them), e.g., a raised bar. The buttons are then painted on it with
+		 * {@link #paint}. Returns false (the default) if each button has its own
+		 * background.
+		 */
+		default boolean paintGroup(GC gc, int x, int y, int width, int height, boolean dark) {
+
+			return false;
+		}
+	}
+
+	private static ToolColors toolColors;
+	private static ButtonPainter buttonPainter;
+
+	/**
+	 * Sets the colors of the tool icons (null: the default color of all tools).
+	 * Macro tools keep the colors of their icon definition.
+	 */
+	public static void setToolColors(ToolColors colors) {
+
+		toolColors = colors;
+		repaintInstance();
+	}
+
+	/** Sets the painter of the button backgrounds (null: the classic 3D buttons). */
+	public static void setButtonPainter(ButtonPainter painter) {
+
+		buttonPainter = painter;
+		Toolbar tb = instance;
+		if (tb != null && !tb.isDisposed())
+			tb.getDisplay().asyncExec(() -> {
+				if (tb.isDisposed())
+					return;
+				/* The button width can change */
+				tb.init();
+				tb.getParent().layout(true, true);
+				tb.redraw();
+			});
+	}
+
+	private static void repaintInstance() {
+
+		Toolbar tb = instance;
+		if (tb != null && !tb.isDisposed())
+			tb.getDisplay().asyncExec(() -> {
+				if (!tb.isDisposed())
+					tb.redraw();
+			});
+	}
+
 	public static Toolbar getInstance() {
 
 		return instance;
@@ -415,6 +542,42 @@ public class Toolbar extends org.eclipse.swt.widgets.Canvas implements PaintList
 		g2d.setRenderingHint(RenderingHints.KEY_ANTIALIASING, RenderingHints.VALUE_ANTIALIAS_ON);
 		g2d.setRenderingHint(RenderingHints.KEY_TEXT_ANTIALIASING, RenderingHints.VALUE_TEXT_ANTIALIAS_ON);
 		setStrokeWidth(g2d);
+		grouped = false;
+		if (buttonPainter != null && !legacyMode && g instanceof org.jfree.swt.SWTGraphics2D sg) {
+			GC gc = sg.getGC();
+			int last = getNumTools() - 1;
+			try {
+				g.setColor(gray);
+				g.fillRect(0, 0, getSize().x, buttonHeight + 1);
+				/* One background for the built-in and the macro tools (with the gap between them) */
+				int x0 = buttonX(RECTANGLE);
+				grouped = buttonPainter.paintGroup(gc, x0, 1, buttonX(last) + buttonWidth - x0, buttonHeight - 1, darkTheme);
+			} catch (RuntimeException e) {
+				grouped = false;
+			}
+		}
+		painting = true;
+		try {
+			drawAllButtons(g);
+		} finally {
+			painting = false;
+		}
+	}
+
+	/* True while the toolbar is painted, the buttons are painted on group backgrounds */
+	private boolean painting, grouped;
+
+	/* The left edge of the button of a tool */
+	private int buttonX(int tool) {
+
+		int x = toolIndex(tool) * buttonWidth + 1 * scale;
+		if (tool >= CUSTOM1)
+			x -= buttonWidth - gapSize;
+		return x;
+	}
+
+	private void drawAllButtons(Graphics g) {
+
 		for (int i = 0; i < LINE; i++)
 			drawButton(g, i);
 		drawButton(g, lineType);
@@ -464,13 +627,62 @@ public class Toolbar extends org.eclipse.swt.widgets.Canvas implements PaintList
 		int x = index * buttonWidth + 1 * scale;
 		if (tool >= CUSTOM1)
 			x -= buttonWidth - gapSize;
-		if (tool != UNUSED)
-			fill3DRect(g, x, 1, buttonWidth, buttonHeight - 1, !down[tool]);
+		Color[] colors = null;
+		if (toolColors != null && tool < CUSTOM1 && tool != UNUSED) {
+			try {
+				colors = toolColors.colors(tool, darkTheme);
+			} catch (RuntimeException e) {
+				colors = null;
+			}
+		}
+		Color outline = colors != null && colors.length > 0 && colors[0] != null ? colors[0] : toolColor;
+		if (grouped && !painting) {
+			/* A single button would cover the group background: paint the toolbar */
+			if (Display.getCurrent() != null)
+				redraw();
+			else if (!isDisposed())
+				getDisplay().asyncExec(() -> {
+					if (!isDisposed())
+						redraw();
+				});
+			return;
+		}
+		if (tool != UNUSED) {
+			if (grouped && g instanceof org.jfree.swt.SWTGraphics2D sg) {
+				try {
+					buttonPainter.paint(sg.getGC(), x, 1, buttonWidth, buttonHeight - 1, tool, down[tool], darkTheme, outline);
+				} catch (RuntimeException e) {
+					/* The group background only */
+				}
+			} else if (buttonPainter != null && g instanceof org.jfree.swt.SWTGraphics2D sg) {
+				g.setColor(gray);
+				g.fillRect(x, 0, buttonWidth, buttonHeight);
+				try {
+					buttonPainter.paint(sg.getGC(), x, 1, buttonWidth, buttonHeight - 1, tool, down[tool], darkTheme, outline);
+				} catch (RuntimeException e) {
+					fill3DRect(g, x, 1, buttonWidth, buttonHeight - 1, !down[tool]);
+				}
+			} else
+				fill3DRect(g, x, 1, buttonWidth, buttonHeight - 1, !down[tool]);
+		}
+		Color defaultColor = toolColor;
+		toolColor = outline;
+		try {
+			drawTool(g, tool, colors != null && colors.length > 1 ? colors[1] : null);
+		} finally {
+			toolColor = defaultColor;
+		}
+	}
+
+	/* The icon of a tool (in the outline color, the shape filled if a fill color is given) */
+	private void drawTool(Graphics g, int tool, Color fill) {
+
+		int index = toolIndex(tool);
 		g.setColor(toolColor);
-		x = index * buttonWidth + offset;
+		int x = index * buttonWidth + offset;
 		if (tool >= CUSTOM1)
 			x -= buttonWidth - gapSize;
-		int y = offset;
+		int y = offset + extraHeight / 2;
 		if (dscale == 1.3) {
 			x++;
 			y++;
@@ -484,6 +696,10 @@ public class Toolbar extends org.eclipse.swt.widgets.Canvas implements PaintList
 			y++;
 		}
 		this.g = g;
+		if (fill != null) {
+			fillTool(tool, x, y, fill);
+			g.setColor(toolColor);
+		}
 		if (tool >= CUSTOM1 && tool <= getNumTools() && icons[tool] != null) {
 			drawIcon(g, tool, x + 1 * scale, y + 1 * scale);
 			return;
@@ -689,6 +905,55 @@ public class Toolbar extends org.eclipse.swt.widgets.Canvas implements PaintList
 		}
 	}
 
+	/* Fills the shape of a tool (drawn below the outline) */
+	private void fillTool(int tool, int x, int y, Color fill) {
+
+		g.setColor(fill);
+		switch (tool) {
+		case RECTANGLE:
+			xOffset = x;
+			yOffset = y;
+			if (rectType == ROUNDED_RECT_ROI)
+				g.fillRoundRect(x - 1 * scale, y + 1 * scale, 17 * scale, 13 * scale, 8 * scale, 8 * scale);
+			else if (rectType == ROTATED_RECT_ROI)
+				polygon(0, 10, 7, 0, 15, 6, 8, 16, 0, 10);
+			else
+				g.fillRect(x - 1 * scale, y + 1 * scale, 17 * scale, 13 * scale);
+			break;
+		case OVAL:
+			xOffset = x;
+			yOffset = y;
+			if (ovalType == BRUSH_ROI) {
+				yOffset = y - 1;
+				polygon(6, 4, 8, 2, 12, 1, 15, 2, 16, 4, 15, 7, 12, 8, 9, 11, 9, 14, 6, 16, 2, 16, 0, 13, 1, 10, 4, 9, 6, 7,
+						6, 4);
+			} else if (ovalType == ELLIPSE_ROI) {
+				xOffset = x - 1;
+				yOffset = y + 1;
+				polygon(11, 0, 13, 0, 14, 1, 15, 1, 16, 2, 17, 3, 17, 7, 12, 12, 11, 12, 10, 13, 8, 13, 7, 14, 4, 14, 3, 13,
+						2, 13, 1, 12, 1, 11, 0, 10, 0, 9, 1, 8, 1, 7, 6, 2, 7, 2, 8, 1, 10, 1, 11, 0);
+			} else
+				g.fillOval(x, y + 1 * scale, 17 * scale, 13 * scale);
+			break;
+		case POLYGON:
+			xOffset = x + 1;
+			yOffset = y + 2;
+			polygon(4, 0, 15, 0, 15, 1, 11, 5, 11, 6, 14, 11, 14, 12, 0, 12, 0, 4, 4, 0);
+			break;
+		case FREEROI:
+			xOffset = x;
+			yOffset = y + 3;
+			polygon(2, 0, 5, 0, 7, 3, 10, 3, 12, 0, 15, 0, 17, 2, 17, 5, 16, 8, 13, 10, 11, 11, 6, 11, 4, 10, 1, 8, 0, 6, 0,
+					2, 2, 0);
+			break;
+		case MAGNIFIER:
+			g.fillOval(x + 3, y, 13 * scale, 13 * scale);
+			break;
+		default:
+			break;
+		}
+	}
+
 	void drawTriangle(int x, int y) {
 
 		g.setColor(triangleColor);
@@ -717,6 +982,27 @@ public class Toolbar extends org.eclipse.swt.widgets.Canvas implements PaintList
 		g.setColor(Roi.getColor());
 		dot(x, y);
 		dot(x - 1, y - 1);
+	}
+
+	/*
+	 * The dark colors of the macro tool icons (e.g., dark blue) are hardly visible
+	 * on a dark toolbar: lighter with the same hue!
+	 */
+	private static Color onDark(Color c) {
+
+		double luminance = 0.299 * c.getRed() + 0.587 * c.getGreen() + 0.114 * c.getBlue();
+		if (luminance >= 110)
+			return c;
+		float[] hsb = Color.RGBtoHSB(c.getRed(), c.getGreen(), c.getBlue(), null);
+		float brightness = Math.max(hsb[2], 0.92f);
+		/* Less saturated until it is light enough (a saturated blue stays dark) */
+		Color result = c;
+		for (float saturation = hsb[1] * 0.75f; saturation >= 0; saturation -= 0.05f) {
+			result = Color.getHSBColor(hsb[0], saturation, brightness);
+			if (0.299 * result.getRed() + 0.587 * result.getGreen() + 0.114 * result.getBlue() >= 130)
+				break;
+		}
+		return result;
 	}
 
 	void drawIcon(Graphics g, int tool, int x, int y) {
@@ -780,6 +1066,8 @@ public class Toolbar extends org.eclipse.swt.widgets.Canvas implements PaintList
 					if (blue > 255)
 						blue = 255;
 					Color color = v1 == 1 && v2 == 2 && v3 == 3 ? foregroundColor : new Color(red, green, blue);
+					if (darkTheme && color != foregroundColor)
+						color = onDark(color);
 					g.setColor(color);
 					scale = saveScale;
 					break;
