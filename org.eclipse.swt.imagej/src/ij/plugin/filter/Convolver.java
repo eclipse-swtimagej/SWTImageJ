@@ -81,6 +81,8 @@ public class Convolver implements ExtendedPlugInFilter, DialogListener, ActionLi
 		Roi roi = imp.getRoi();
 		isLineRoi = roi != null && roi.isLine();
 		nSlices = imp.getStackSize();
+		if(imp.getBitDepth() == 64) // 64-bit images are convolved in double precision
+			flags = (flags | DOES_64) & ~CONVERT_TO_FLOAT;
 		if(imp.getStackSize() == 1)
 			flags |= PARALLELIZE_IMAGES;
 		else
@@ -407,9 +409,17 @@ public class Convolver implements ExtendedPlugInFilter, DialogListener, ActionLi
 		double[] dkernel = new double[kernel.length];
 		for(int i = 0; i < kernel.length; i++)
 			dkernel[i] = kernel[i];
-		for(int y = y1; y < y2; y++) {
+		final double fscale = scale;
+		final double[] src = pixels2;
+		/* The rows are independent: in parallel for large images (progress by the calling thread) */
+		Thread caller = Thread.currentThread();
+		java.util.concurrent.atomic.AtomicInteger done = new java.util.concurrent.atomic.AtomicInteger();
+		java.util.stream.IntStream ys = java.util.stream.IntStream.range(y1, y2);
+		if((long)r.width * r.height * kernel.length >= ImageProcessor.PARALLEL_PIXELS && r.height > 1)
+			ys = ys.parallel();
+		ys.forEach(y -> {
 			if(canceled)
-				return false;
+				return;
 			for(int x = x1; x < x2; x++) {
 				double sum = 0.0;
 				int ki = 0;
@@ -426,14 +436,17 @@ public class Convolver implements ExtendedPlugInFilter, DialogListener, ActionLi
 							xx = 0;
 						if(xx >= width)
 							xx = width - 1;
-						sum += pixels2[offset + xx] * dkernel[ki++];
+						sum += src[offset + xx] * dkernel[ki++];
 					}
 				}
-				pixels[y * width + x] = sum * scale;
+				pixels[y * width + x] = sum * fscale;
 			}
-			if((y % 25) == 0)
-				showProgress((double)(y - y1) / r.height);
-		}
+			int n = done.incrementAndGet();
+			if((n % 25) == 0 && Thread.currentThread() == caller)
+				showProgress((double)n / r.height);
+		});
+		if(canceled)
+			return false;
 		showProgress(1.0);
 		return true;
 	}

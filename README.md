@@ -85,15 +85,17 @@ A `DoubleProcessor` is rendered by linearly scaling the current display range
 - `convertToFloat()` returns a **narrowed** `FloatProcessor` copy. This `@Override` exists
   so the precision contract is explicit: every pixel is cast to `float` (losing mantissa
   precision), while display range and color model are preserved. It is invoked by
-  float-only consumers — `UnsharpMask`, the `CONVERT_TO_FLOAT` path in
-  `PlugInFilterRunner`, and the **Image Calculator** "32-bit (float) result" option — which
+  float-only consumers — the `CONVERT_TO_FLOAT` path in `PlugInFilterRunner` (for filters
+  without their own 64-bit code) and the **Image Calculator** "32-bit (float) result" option — which
   hard-cast the result to `FloatProcessor`. **Do not call it when you need to keep 64-bit
   precision; prefer `convertToDoubleProcessor()` or operate on the `DoubleProcessor`
   directly.**
 
 These bridges are what let existing **float-based filters run unchanged** on 64-bit
 images: the framework converts to float, runs the filter, and (where applicable) writes
-the result back — see [Plugin/Filter Support](#pluginfilter-support).
+the result back. The common filters (Gaussian Blur, Unsharp Mask, the rank filters,
+Convolve, Subtract Background and the 3×3 filters) have their own double-precision code
+and do not use the bridge — see [Plugin/Filter Support](#pluginfilter-support).
 
 ---
 
@@ -228,9 +230,9 @@ The **Process** menu filters dispatch through the `ImageProcessor` API and run o
 | Command | Method | Precision |
 | --- | --- | --- |
 | Invert | `ip.invert()` | Full 64-bit |
-| Smooth | `ip.smooth()` | Float compute (3×3 mean) |
-| Sharpen | `ip.sharpen()` | Float compute |
-| Find Edges | `ip.findEdges()` | Float compute (Sobel) |
+| Smooth | `ip.smooth()` | Full 64-bit (3×3 mean) |
+| Sharpen | `ip.sharpen()` | Full 64-bit |
+| Find Edges | `ip.findEdges()` | Full 64-bit (Sobel) |
 | Add Noise / Add Specified Noise | `ip.noise(sd)` | Full 64-bit |
 
 ### Bitwise operations
@@ -245,7 +247,8 @@ Operate on the `long` bit-pattern of each pixel:
 
 ### Neighborhood / 3×3 filters
 
-Implemented directly in double precision (`DoubleProcessor.filter3x3(...)`):
+Implemented directly in double precision (`DoubleProcessor.filter3x3(...)`; large images
+are processed in parallel bands of rows):
 
 | Filter | Constant / method |
 | --- | --- |
@@ -339,14 +342,15 @@ float32 floor (~1e-7 relative error). A bundled diagnostic,
 | --- | --- | --- |
 | `getf(x,y)` / `getPixelValue(int,int)` | float floor | These accessors return `float` by API contract. Use `getd()` / `getPixelValueDouble()` for exact reads. |
 | Bicubic interpolation (rotate/scale/resize) | float floor | Bicubic sampling routes through `getf`. (Bilinear interior is exact.) |
-| Smooth / Sharpen / Find Edges / Gaussian / rank filters | float compute | Share the 32-bit inner loop via the float bridge. |
+| Subtract Background, *Sliding paraboloid* | float relative to the value range | The paraboloid is computed in float from the differences to the middle of the value range and the offset is added again in double, so the precision depends on the value range, not on the size of the values (the rolling ball is full 64-bit). |
+| Filters without own 64-bit code (e.g. Find Maxima EDM path) | float compute | Use the float bridge (`CONVERT_TO_FLOAT`). |
 | FFT / FHT (`ij.process.FHT`) | float | `FHT extends FloatProcessor`; a 64-bit input is narrowed to float before transform. Convert deliberately for FFT work. |
 | Image Calculator "32-bit (float) result" | float | Narrows operands via `convertToFloat()` by design. |
 
-> **Rule of thumb:** point math, bitwise ops, native 3×3 filters, compositing
+> **Rule of thumb:** point math, bitwise ops, 3×3 filters, Gaussian Blur, Unsharp Mask,
+> the rank filters, Convolve, Subtract Background (rolling ball), compositing
 > (`DoubleBlitter`), statistics, and **file save/open** (TIFF/ZIP/Raw/Text/FITS) are full
-> 64-bit. Interpolated geometry, FFT, and the shared kernel/rank filters operate at float
-> precision.
+> 64-bit. Bicubic interpolation and FFT operate at float precision.
 
 ---
 
@@ -356,9 +360,11 @@ float32 floor (~1e-7 relative error). A bundled diagnostic,
 | --- | --- | --- |
 | **Process ▸ Math** (`ImageMath`) | `add/sub/mul/div/set/log/exp/sqr/sqrt/gamma/min/max`, `abs`, `NaN Background`, macro **Code…** all handle `double`. | Full 64-bit |
 | **Process ▸ Filters** (`Filters`) | Invert, Smooth, Sharpen, Find Edges, Add Noise (`DOES_64`). | Mixed (see table) |
-| **Convolve** (`Convolver`) | True double-precision convolution. | Full 64-bit |
-| **Gaussian Blur / Unsharp Mask** | Run via the float bridge / `convertToFloat()`. | Float compute |
-| **Rank filters** (Mean, Min, Max, Median, Variance, Remove Outliers, Despeckle) | Read/write `double` pixels; display range via `DoubleStatistics`. | Float compute |
+| **Convolve** (`Convolver`) | **Process ▸ Filters ▸ Convolve…** accepts 64-bit images (no float conversion); rows are convolved in parallel. | Full 64-bit |
+| **Gaussian Blur** (`GaussianBlur`) | Blurs in double precision (kernels, downscaling and upscaling in `double`). | Full 64-bit |
+| **Unsharp Mask** (`UnsharpMask`) | Sharpens in double precision (`sharpenDouble`), no float conversion. | Full 64-bit |
+| **Rank filters** (Mean, Minimum, Maximum, Median, Variance, Top Hat, Remove Outliers, Remove NaNs, Despeckle) | Work on `double` copies of the lines; Mean/Variance sums in `double` relative to a reference value (no cancellation with large values), Median/Min/Max select exact values. | Full 64-bit |
+| **Subtract Background** (`BackgroundSubtracter`) | Rolling ball fully in double precision, run in two parallel passes; sliding paraboloid in float relative to the value range (see above). NaN pixels stay NaN. | Full 64-bit (rolling ball) |
 | **Find Maxima** (`MaximumFinder`) | Generic scan uses `getPixelValue`; EDM fast-path is float-only and gated. | Float compute |
 | **Analyze Particles** (`ParticleAnalyzer`) | `DoubleProcessor` classified as the FLOAT type; statistics dispatched to `DoubleStatistics`. | Full 64-bit stats |
 | **Image ▸ Transform ▸ Rotate / Translate** (`Rotator`, `Translator`) | `DOES_64`; bilinear exact, bicubic at float floor. | Mixed |
@@ -367,10 +373,36 @@ float32 floor (~1e-7 relative error). A bundled diagnostic,
 | **File ▸ Import ▸ Text Image** (`TextReader`) | Opt-in 64-bit `DoubleProcessor` via the `use` keyword or the Input/Output option; 32-bit float otherwise. | Full 64-bit (opt-in) |
 | **File ▸ Save As ▸ FITS / Open FITS** (`FITS_Writer` / `FITS_Reader`) | Writes/reads `BITPIX -64` ↔ `DoubleProcessor`. | Full 64-bit |
 
-> **Why "Float compute" for some filters?** Kernel-based and rank filters share their
-> inner loop with the 32-bit path through `toFloat()`/`convertToFloat()`/`setPixels()`. The
-> image data is kept as `double`, but the intermediate filtering math is done in `float`.
+> **Why "Float compute" for some filters?** Filters without their own 64-bit code share
+> their inner loop with the 32-bit path through `toFloat()`/`convertToFloat()`/`setPixels()`.
+> The image data is kept as `double`, but the intermediate filtering math is done in `float`.
 > For exact 64-bit results, prefer operations listed as "Full 64-bit".
+
+### Filters in double precision
+
+The filters listed as "Full 64-bit" above compute 64-bit images without converting them to
+float. This matters when the values are large compared to their differences, e.g. elevation
+or coordinate rasters (a value of 1,000,000 has a float step of 0.06), long time series or
+accumulated sums:
+
+- **Precision:** results agree with the 32-bit filters within float precision. Adding a
+  large offset (e.g. 10⁶) before filtering and subtracting it afterwards gives back the same
+  result within about 1e-9; in 32-bit the error is up to about one unit.
+- **NaN:** the filters treat NaN as in 32-bit. **Subtract Background** fills NaN pixels from
+  their neighbours for the background only and keeps them NaN in the result (32-bit and
+  64-bit). This differs from ImageJ, where NaN pixels become -Infinity and disturb the
+  background around them.
+- **Selections and Preview:** with an oval or polygon selection, only the selection is
+  filtered, also in the Preview.
+- **Undo:** Edit ▸ Undo (and redo) restores the pixels and the display range of 32-bit and
+  64-bit images.
+- **Stacks:** stacks and hyperstacks are processed with the "Process all slices" question
+  or the `stack` macro option; virtual stacks via **Process ▸ Batch ▸ Virtual Stack**
+  (TIFF output stays 64-bit).
+- **Speed:** most filters are faster on 64-bit images than the former float conversion
+  (e.g. on 2048×2048: Convolve 3×3 about 6×, Smooth 3×, Gaussian Blur 1.4–1.5×, Subtract
+  Background with the rolling ball about 3×). Results and speed for 8-bit, 16-bit, 32-bit
+  and RGB images are unchanged.
 
 ### Macro support
 
@@ -511,7 +543,7 @@ new FileSaver(imp).saveAsTiff("demo64.tif");
 - After modifying pixels programmatically, call `resetMinAndMax()` then
   `ImagePlus.updateAndDraw()` to refresh the display.
 - To stay 64-bit, prefer `convertToDoubleProcessor()`; `convertToFloat()` **narrows** to
-  float (used by Unsharp Mask, Image Calculator's float-result path, and CONVERT_TO_FLOAT).
+  float (used by Image Calculator's float-result path and CONVERT_TO_FLOAT).
 - Save as **TIFF/ZIP/Raw/Text/FITS** for lossless 64-bit; convert to 8-/16-bit
   (**Image ▸ Type**) before thresholding/morphology/FFT that needs integers or float.
 
@@ -539,7 +571,8 @@ new FileSaver(imp).saveAsTiff("demo64.tif");
 - `ij/plugin/filter/Writer.java`, `Filters.java`, `Rotator.java`, `Translator.java`,
   `ImageProperties.java`, `RoiWriter.java`, `XYWriter.java` — plugins declaring `DOES_64`.
 - `ij/plugin/filter/ImageMath.java`, `ParticleAnalyzer.java`, `RankFilters.java`,
-  `Convolver.java` — plugins with explicit 64-bit handling.
+  `Convolver.java`, `GaussianBlur.java`, `UnsharpMask.java`, `BackgroundSubtracter.java` —
+  plugins with explicit 64-bit handling (filters in double precision).
 - `plugins/64bitTests/Precision_Path_Probe_.java` — diagnostic measuring float-floor paths.
 - `plugins/64bitTests/Raw_Macro_Export_Import_Test.ijm` — raw/text 64-bit round-trip
   regression macro.

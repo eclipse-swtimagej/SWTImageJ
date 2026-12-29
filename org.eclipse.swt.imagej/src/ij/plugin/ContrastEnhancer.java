@@ -146,7 +146,13 @@ public class ContrastEnhancer implements PlugIn, Measurements {
 	public void stretchHistogram(ImageProcessor ip, double saturated) {
 
 		useStackHistogram = false;
+		java.awt.Rectangle roi = ip.getRoi();
+		ImageProcessor mask = ip.getMask();
 		stretchHistogram(new ImagePlus("", ip), saturated);
+		// the temporary ImagePlus resets the roi and mask of ip: restore them
+		// (e.g. a filter preview restores the pixels outside the mask afterwards)
+		ip.setRoi(roi);
+		ip.setMask(mask);
 	}
 
 	public void stretchHistogram(ImageProcessor ip, double saturated, ImageStatistics stats) {

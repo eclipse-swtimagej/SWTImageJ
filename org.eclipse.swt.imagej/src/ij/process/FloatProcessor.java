@@ -376,15 +376,22 @@ public class FloatProcessor extends ImageProcessor {
 		}
 	}
 
-	/** Swaps the pixel and snapshot (undo) arrays. */
+	/** Swaps the pixel and snapshot (undo) arrays and the display range
+	 * with the one of the snapshot, so undo and redo also restore the contrast. */
 	public void swapPixelArrays() {
-		if (snapshotPixels==null) return;	
+		if (snapshotPixels==null) return;
 		float pixel;
 		for (int i=0; i<pixels.length; i++) {
 			pixel = pixels[i];
 			pixels[i] = snapshotPixels[i];
 			snapshotPixels[i] = pixel;
 		}
+		float t = min;
+		min = snapshotMin;
+		snapshotMin = t;
+		t = max;
+		max = snapshotMax;
+		snapshotMax = t;
 	}
 
 	public void setSnapshotPixels(Object pixels) {

@@ -247,14 +247,61 @@ public class BackgroundSubtracter implements ExtendedPlugInFilter, DialogListene
 			ball = new RollingBall(radius);
 		FloatProcessor fp = null;
 		for(int channelNumber = 0; channelNumber < ip.getNChannels(); channelNumber++) {
-			fp = ip.toFloat(channelNumber, fp);
+			/*
+			 * 64 bit (paraboloid): the background is computed in float from the differences
+			 * to the middle of the value range (the paraboloid is shift invariant), so the precision depends on the range, not on the size of
+			 * the values; the offset is added again in double
+			 */
+			if(ip instanceof DoubleProcessor && !useParaboloid) { // 64 bit: the rolling ball in double precision
+				DoubleProcessor bgp = (DoubleProcessor)ip.duplicate(); // becomes the background
+				boolean[] nanMask = fillNaNs((double[])bgp.getPixels(), ip.getWidth(), ip.getHeight());
+				rollingBallDoubleBackground(bgp, (float)radius, invert, doPresmooth, ball);
+				double[] bg = (double[])bgp.getPixels();
+				setNaNs(bg, nanMask);
+				double[] dPixels = (double[])ip.getPixels(); // still the original data
+				for(int p = 0; p < bg.length; p++)
+					dPixels[p] = createBackground ? bg[p] : dPixels[p] - bg[p];
+				continue;
+			}
+			double offset64 = 0;
+			if(ip instanceof DoubleProcessor) {
+				double[] dPixels = (double[])ip.getPixels();
+				double min = Double.POSITIVE_INFINITY, max = Double.NEGATIVE_INFINITY;
+				for(double v : dPixels)
+					if(v == v && !Double.isInfinite(v)) { // not NaN
+						if(v < min)
+							min = v;
+						if(v > max)
+							max = v;
+					}
+				offset64 = min <= max ? (min + max) / 2 : 0;
+				if(fp == null || fp.getWidth() != ip.getWidth() || fp.getHeight() != ip.getHeight())
+					fp = new FloatProcessor(ip.getWidth(), ip.getHeight());
+				float[] fPixels = (float[])fp.getPixels();
+				for(int p = 0; p < dPixels.length; p++)
+					fPixels[p] = (float)(dPixels[p] - offset64);
+			} else
+				fp = ip.toFloat(channelNumber, fp);
 			if((ip instanceof FloatProcessor) && !calledAsPlugin && !createBackground)
 				fp.snapshot(); // float images need a snapshot to subtract
+			// NaN pixels (e.g. nodata) are filled for the background and are NaN again in the result
+			boolean[] nanMask = (ip instanceof FloatProcessor || ip instanceof DoubleProcessor) ? fillNaNs((float[])fp.getPixels(), fp.getWidth(), fp.getHeight()) : null;
 			if(useParaboloid)
 				slidingParaboloidFloatBackground(fp, (float)radius, invert, doPresmooth, correctCorners);
 			else
 				rollingBallFloatBackground(fp, (float)radius, invert, doPresmooth, ball);
-			if(createBackground)
+			if(nanMask != null) {
+				float[] bg = (float[])fp.getPixels();
+				for(int p = 0; p < bg.length; p++)
+					if(nanMask[p])
+						bg[p] = Float.NaN;
+			}
+			if(createBackground && ip instanceof DoubleProcessor) {
+				double[] dPixels = (double[])ip.getPixels();
+				float[] bg = (float[])fp.getPixels();
+				for(int p = 0; p < bg.length; p++)
+					dPixels[p] = bg[p] + offset64;
+			} else if(createBackground)
 				ip.setPixels(channelNumber, fp);
 			else { // subtract the background now
 				float[] bgPixels = (float[])fp.getPixels(); // currently holds the background
@@ -301,23 +348,130 @@ public class BackgroundSubtracter implements ExtendedPlugInFilter, DialogListene
 						pixels[p] = (pxl & resetMask) | ((int)value << shift);
 					}
 				} else if(ip instanceof DoubleProcessor) {
-					// 64-bit: subtract the (float) background from the original double values.
-					// No clamping and no rounding offset - double keeps full range and precision.
+					// 64-bit: subtract the background (float differences to 'offset64') from the original
+					// double values. No clamping and no rounding offset - double keeps full range and precision.
 					double[] pixels = (double[])ip.getPixels();
 					double[] snapshotPixels = (double[])ip.getSnapshotPixels(); // original doubles (snapshot taken in run())
 					if(snapshotPixels != null) {
 						for(int p = 0; p < bgPixels.length; p++)
-							pixels[p] = snapshotPixels[p] - bgPixels[p];
+							pixels[p] = snapshotPixels[p] - (bgPixels[p] + offset64);
 					} else {
 						// fallback when no snapshot is available (e.g. deprecated subtractBackround entry point):
 						// subtract in place; the current pixels are the original data.
 						for(int p = 0; p < bgPixels.length; p++)
-							pixels[p] = pixels[p] - bgPixels[p];
+							pixels[p] = pixels[p] - (bgPixels[p] + offset64);
 					}
 				}
 			}
 		}
 	}
+	/**
+	 * Replaces the NaN pixels by the mean of their valid 8 neighbours, from the
+	 * edges of the NaN areas inwards (one layer per pass, linear in the number of
+	 * NaN pixels). Returns the NaN positions, or null if there are none or if all
+	 * pixels are NaN (then nothing is changed).
+	 */
+	static boolean[] fillNaNs(double[] a, int width, int height) {
+
+		int n = a.length, count = 0;
+		boolean[] mask = null;
+		for(int p = 0; p < n; p++)
+			if(Double.isNaN(a[p])) {
+				if(mask == null)
+					mask = new boolean[n];
+				mask[p] = true;
+				count++;
+			}
+		if(mask == null || count == n)
+			return null;
+		boolean[] open = mask.clone(); // not filled yet
+		boolean[] queued = new boolean[n];
+		int[] front = new int[count], next = new int[count];
+		double[] values = new double[count];
+		int nFront = 0;
+		for(int p = 0; p < n; p++)
+			if(mask[p] && hasFilledNeighbour(open, p, width, height)) {
+				front[nFront++] = p;
+				queued[p] = true;
+			}
+		while(nFront > 0) {
+			for(int i = 0; i < nFront; i++) {
+				int p = front[i], x = p % width, y = p / width, k = 0;
+				double sum = 0;
+				for(int yy = Math.max(y - 1, 0); yy <= Math.min(y + 1, height - 1); yy++)
+					for(int xx = Math.max(x - 1, 0); xx <= Math.min(x + 1, width - 1); xx++) {
+						int q = yy * width + xx;
+						if(!open[q]) {
+							sum += a[q];
+							k++;
+						}
+					}
+				values[i] = sum / k;
+			}
+			for(int i = 0; i < nFront; i++) {
+				a[front[i]] = values[i];
+				open[front[i]] = false;
+			}
+			int nNext = 0;
+			for(int i = 0; i < nFront; i++) {
+				int p = front[i], x = p % width, y = p / width;
+				for(int yy = Math.max(y - 1, 0); yy <= Math.min(y + 1, height - 1); yy++)
+					for(int xx = Math.max(x - 1, 0); xx <= Math.min(x + 1, width - 1); xx++) {
+						int q = yy * width + xx;
+						if(open[q] && !queued[q]) {
+							queued[q] = true;
+							next[nNext++] = q;
+						}
+					}
+			}
+			int[] t = front;
+			front = next;
+			next = t;
+			nFront = nNext;
+		}
+		return mask;
+	}
+
+	/** Float version of fillNaNs(double[],int,int) */
+	static boolean[] fillNaNs(float[] a, int width, int height) {
+
+		boolean hasNaN = false;
+		for(float v : a)
+			if(Float.isNaN(v)) {
+				hasNaN = true;
+				break;
+			}
+		if(!hasNaN)
+			return null;
+		double[] d = new double[a.length];
+		for(int p = 0; p < a.length; p++)
+			d[p] = a[p];
+		boolean[] mask = fillNaNs(d, width, height);
+		if(mask != null)
+			for(int p = 0; p < a.length; p++)
+				if(mask[p])
+					a[p] = (float)d[p];
+		return mask;
+	}
+
+	private static boolean hasFilledNeighbour(boolean[] open, int p, int width, int height) {
+
+		int x = p % width, y = p / width;
+		for(int yy = Math.max(y - 1, 0); yy <= Math.min(y + 1, height - 1); yy++)
+			for(int xx = Math.max(x - 1, 0); xx <= Math.min(x + 1, width - 1); xx++)
+				if(!open[yy * width + xx])
+					return true;
+		return false;
+	}
+
+	private static void setNaNs(double[] a, boolean[] mask) {
+
+		if(mask != null)
+			for(int p = 0; p < a.length; p++)
+				if(mask[p])
+					a[p] = Double.NaN;
+	}
+
 	// S L I D E P A R A B O L O I D S E C T I O N
 
 	/**
@@ -839,8 +993,40 @@ public class BackgroundSubtracter implements ExtendedPlugInFilter, DialogListene
 	 * given the points from the shrunken image background. (At the edges, it is
 	 * actually extrapolation.)
 	 */
+	/**
+	 * Returns a copy of a shrunk image that is only one pixel wide or high with
+	 * the column or row repeated, so that it is at least two pixels wide and high
+	 * (for the interpolation in enlargeImage; the values are the same).
+	 */
+	static FloatProcessor atLeastTwoPixels(FloatProcessor small) {
+
+		int w = small.getWidth(), h = small.getHeight();
+		int w2 = Math.max(2, w), h2 = Math.max(2, h);
+		float[] pixels = (float[])small.getPixels();
+		float[] pixels2 = new float[w2 * h2];
+		for(int y = 0; y < h2; y++)
+			for(int x = 0; x < w2; x++)
+				pixels2[y * w2 + x] = pixels[Math.min(y, h - 1) * w + Math.min(x, w - 1)];
+		return new FloatProcessor(w2, h2, pixels2);
+	}
+
+	/** As atLeastTwoPixels(FloatProcessor), for a 64-bit image */
+	static DoubleProcessor atLeastTwoPixels(DoubleProcessor small) {
+
+		int w = small.getWidth(), h = small.getHeight();
+		int w2 = Math.max(2, w), h2 = Math.max(2, h);
+		double[] pixels = (double[])small.getPixels();
+		double[] pixels2 = new double[w2 * h2];
+		for(int y = 0; y < h2; y++)
+			for(int x = 0; x < w2; x++)
+				pixels2[y * w2 + x] = pixels[Math.min(y, h - 1) * w + Math.min(x, w - 1)];
+		return new DoubleProcessor(w2, h2, pixels2);
+	}
+
 	void enlargeImage(FloatProcessor smallImage, FloatProcessor fp, int shrinkFactor) {
 
+		if(smallImage.getWidth() < 2 || smallImage.getHeight() < 2) // a very thin image: the interpolation needs two points in each direction
+			smallImage = atLeastTwoPixels(smallImage);
 		int width = fp.getWidth();
 		int height = fp.getHeight();
 		int smallWidth = smallImage.getWidth();
@@ -947,6 +1133,236 @@ public class BackgroundSubtracter implements ExtendedPlugInFilter, DialogListene
 			} else {
 				float mean = (v1 + v2 + v3) * 0.333333333f;
 				if(!Float.isNaN(mean))
+					pixels[p] = mean;
+			}
+		}
+	}
+
+	/* ---------------- 64 bit: the rolling ball in double precision (as the float versions above) ---------------- */
+
+	/** As rollingBallFloatBackground, for a 64-bit image in double precision (the ball heights do not hide small value ranges) */
+	void rollingBallDoubleBackground(DoubleProcessor fp, double radius, boolean invert, boolean doPresmooth, RollingBall ball) {
+
+		double[] pixels = (double[])fp.getPixels(); // this will become the background
+		boolean shrink = ball.shrinkFactor > 1;
+		showProgress(0.0);
+		if(invert)
+			for(int i = 0; i < pixels.length; i++)
+				pixels[i] = -pixels[i];
+		if(doPresmooth)
+			filter3x3(fp, MEAN);
+		double[] minmax = Tools.getMinMax(pixels);
+		if(Thread.currentThread().isInterrupted())
+			return;
+		DoubleProcessor smallImage = shrink ? shrinkImage(fp, ball.shrinkFactor) : fp;
+		if(Thread.currentThread().isInterrupted())
+			return;
+		rollBall(ball, smallImage);
+		if(Thread.currentThread().isInterrupted())
+			return;
+		showProgress(0.9);
+		if(shrink)
+			enlargeImage(smallImage, fp, ball.shrinkFactor);
+		if(Thread.currentThread().isInterrupted())
+			return;
+		if(invert)
+			for(int i = 0; i < pixels.length; i++)
+				pixels[i] = -pixels[i];
+		pass++;
+	}
+
+	/** Creates a lower resolution image for ball-rolling. */
+	DoubleProcessor shrinkImage(DoubleProcessor ip, int shrinkFactor) {
+
+		int width = ip.getWidth();
+		int height = ip.getHeight();
+		double[] pixels = (double[])ip.getPixels();
+		int sWidth = (width + shrinkFactor - 1) / shrinkFactor;
+		int sHeight = (height + shrinkFactor - 1) / shrinkFactor;
+		showProgress(0.1);
+		DoubleProcessor smallImage = new DoubleProcessor(sWidth, sHeight);
+		double[] sPixels = (double[])smallImage.getPixels();
+		double min, thispixel;
+		for(int ySmall = 0; ySmall < sHeight; ySmall++) {
+			for(int xSmall = 0; xSmall < sWidth; xSmall++) {
+				min = Double.MAX_VALUE;
+				for(int j = 0,
+						y = shrinkFactor * ySmall; j < shrinkFactor && y < height; j++, y++) {
+					for(int k = 0,
+							x = shrinkFactor * xSmall; k < shrinkFactor && x < width; k++, x++) {
+						thispixel = pixels[x + y * width];
+						if(thispixel < min)
+							min = thispixel;
+					}
+				}
+				sPixels[xSmall + ySmall * sWidth] = min; // each point in small image is minimum of its neighborhood
+			}
+		}
+		// new ImagePlus("smallImage", smallImage).show();
+		return smallImage;
+	}
+
+	/**
+	 * Rolls the ball (64 bit) in two passes that run rows in parallel: first the
+	 * height of the ball for each position of its center (the minimum of input
+	 * minus ball), then each pixel raised to the highest ball surface touching it.
+	 * The values are the same as rolling the ball position by position.
+	 */
+	void rollBall(RollingBall ball, DoubleProcessor fp) {
+
+		double[] pixels = (double[])fp.getPixels(); // the input pixels, becomes the background
+		int width = fp.getWidth();
+		int height = fp.getHeight();
+		double[] zBall = new double[ball.data.length]; // the ball heights as doubles
+		for(int i = 0; i < zBall.length; i++)
+			zBall[i] = ball.data[i];
+		int ballWidth = ball.width;
+		int radius = ballWidth / 2;
+		double[] input = pixels.clone();
+		int zWidth = width + 2 * radius; // ball centers from -radius to width+radius-1
+		int zHeight = height + 2 * radius;
+		double[] zCenter = new double[zWidth * zHeight]; // the height of the ball for each center position
+		Thread thread = Thread.currentThread();
+		java.util.stream.IntStream.range(0, zHeight).parallel().forEach(yc -> {
+			if(thread.isInterrupted())
+				return;
+			int y = yc - radius;
+			int y0 = Math.max(0, y - radius); // the first line to see whether the ball touches
+			int yBall0 = y0 - y + radius; // y coordinate in the ball corresponding to y0
+			int yend = Math.min(height - 1, y + radius); // the last line to see whether the ball touches
+			for(int xc = 0; xc < zWidth; xc++) {
+				int x = xc - radius;
+				int x0 = Math.max(0, x - radius);
+				int xBall0 = x0 - x + radius;
+				int xend = Math.min(width - 1, x + radius);
+				double z = Double.MAX_VALUE;
+				for(int yp = y0, yBall = yBall0; yp <= yend; yp++, yBall++) // for all points inside the ball
+					for(int xp = x0, p = yp * width + x0,
+							bp = xBall0 + yBall * ballWidth; xp <= xend; xp++, p++, bp++) {
+						double zReduced = input[p] - zBall[bp];
+						if(z > zReduced) // does this point imply a greater height?
+							z = zReduced;
+					}
+				zCenter[yc * zWidth + xc] = z;
+			}
+		});
+		if(thread.isInterrupted())
+			return;
+		showProgress(0.5);
+		java.util.stream.IntStream.range(0, height).parallel().forEach(yp -> {
+			if(thread.isInterrupted())
+				return;
+			for(int xp = 0, p = yp * width; xp < width; xp++, p++) {
+				double v = -Double.MAX_VALUE; // raise the pixel to the ball surfaces
+				for(int yc = yp, yBall = ballWidth - 1; yc <= yp + 2 * radius; yc++, yBall--) // center y = yc - radius
+					for(int xc = xp, c = yc * zWidth + xp,
+							bp = ballWidth - 1 + yBall * ballWidth; xc <= xp + 2 * radius; xc++, c++, bp--) {
+						double zMin = zCenter[c] + zBall[bp];
+						if(v < zMin)
+							v = zMin;
+					}
+				pixels[p] = v;
+			}
+		});
+	}
+
+	void enlargeImage(DoubleProcessor smallImage, DoubleProcessor fp, int shrinkFactor) {
+
+		if(smallImage.getWidth() < 2 || smallImage.getHeight() < 2) // a very thin image: the interpolation needs two points in each direction
+			smallImage = atLeastTwoPixels(smallImage);
+		int width = fp.getWidth();
+		int height = fp.getHeight();
+		int smallWidth = smallImage.getWidth();
+		int smallHeight = smallImage.getHeight();
+		double[] pixels = (double[])fp.getPixels();
+		double[] sPixels = (double[])smallImage.getPixels();
+		int[] xSmallIndices = new int[width]; // index of first point in smallImage
+		double[] xWeights = new double[width]; // weight of this point
+		makeInterpolationArrays(xSmallIndices, xWeights, width, smallWidth, shrinkFactor);
+		int[] ySmallIndices = new int[height];
+		double[] yWeights = new double[height];
+		makeInterpolationArrays(ySmallIndices, yWeights, height, smallHeight, shrinkFactor);
+		double[] line0 = new double[width];
+		double[] line1 = new double[width];
+		for(int x = 0; x < width; x++) // x-interpolation of the first smallImage line
+			line1[x] = sPixels[xSmallIndices[x]] * xWeights[x] + sPixels[xSmallIndices[x] + 1] * (1f - xWeights[x]);
+		int ySmallLine0 = -1; // line0 corresponds to this y of smallImage
+		for(int y = 0; y < height; y++) {
+			if(ySmallLine0 < ySmallIndices[y]) {
+				double[] swap = line0; // previous line1 -> line0
+				line0 = line1;
+				line1 = swap; // keep the other array for filling with new data
+				ySmallLine0++;
+				int sYPointer = (ySmallIndices[y] + 1) * smallWidth; // points to line0 + 1 in smallImage
+				for(int x = 0; x < width; x++) // x-interpolation of the new smallImage line -> line1
+					line1[x] = sPixels[sYPointer + xSmallIndices[x]] * xWeights[x] + sPixels[sYPointer + xSmallIndices[x] + 1] * (1f - xWeights[x]);
+			}
+			double weight = yWeights[y];
+			for(int x = 0, p = y * width; x < width; x++, p++)
+				pixels[p] = line0[x] * weight + line1[x] * (1f - weight);
+		}
+	}
+
+	/**
+	 * Create arrays of indices and weigths for interpolation.
+	 * <pre>
+	 Example for shrinkFactor = 4:
+	    small image pixel number         |       0       |       1       |       2       | ...
+	    full image pixel number          | 0 | 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 | 9 |10 |11 | ...
+	    smallIndex for interpolation(0)  | 0 | 0 | 0 | 0 | 0 | 0 | 1 | 1 | 1 | 1 | 2 | 2 | ...
+	 (0) Note: This is smallIndex for the left pixel; for the right pixel used for interpolation
+	           it is higher by one
+	 </pre>
+	 */
+	void makeInterpolationArrays(int[] smallIndices, double[] weights, int length, int smallLength, int shrinkFactor) {
+
+		for(int i = 0; i < length; i++) {
+			int smallIndex = (i - shrinkFactor / 2) / shrinkFactor;
+			if(smallIndex >= smallLength - 1)
+				smallIndex = smallLength - 2;
+			smallIndices[i] = smallIndex;
+			double distance = (i + 0.5f) / shrinkFactor - (smallIndex + 0.5f); // distance of pixel centers (in smallImage pixels)
+			weights[i] = 1f - distance;
+		}
+	}
+
+	double filter3x3(DoubleProcessor fp, int type) {
+
+		int width = fp.getWidth();
+		int height = fp.getHeight();
+		double[] shiftByAndN = new double[2]; // sum of shifts and count
+		int n = 0;
+		double[] pixels = (double[])fp.getPixels();
+		for(int y = 0; y < height; y++)
+			filter3(pixels, width, y * width, 1, shiftByAndN, type);
+		for(int x = 0; x < width; x++)
+			filter3(pixels, height, x, width, shiftByAndN, type);
+		return shiftByAndN[0] / shiftByAndN[1];
+	}
+
+	void filter3(double[] pixels, int length, int pixel0, int inc, double[] shiftByAndN, int type) {
+
+		double v3 = pixels[pixel0]; // will be pixel[i+1]
+		double v2 = v3; // will be pixel[i]
+		double v1; // will be pixel[i-1]
+		for(int i = 0, p = pixel0; i < length; i++, p += inc) {
+			v1 = v2;
+			v2 = v3;
+			if(i < length - 1)
+				v3 = pixels[p + inc];
+			if(type == MAXIMUM) {
+				double max = v1 > v3 || Double.isNaN(v3) ? v1 : v3;
+				if(v2 > max || Double.isNaN(max))
+					max = v2;
+				double shift = max - v2;
+				if(!Double.isNaN(shift)) {
+					shiftByAndN[0] += shift;
+					shiftByAndN[1]++;
+				}
+				pixels[p] = max;
+			} else {
+				double mean = (v1 + v2 + v3) / 3;
+				if(!Double.isNaN(mean))
 					pixels[p] = mean;
 			}
 		}

@@ -21,6 +21,7 @@ import ij.gui.Roi;
 import ij.plugin.ContrastEnhancer;
 import ij.process.ByteProcessor;
 import ij.process.ColorProcessor;
+import ij.process.DoubleProcessor;
 import ij.process.FloatProcessor;
 import ij.process.ImageProcessor;
 import ij.process.ImageStatistics;
@@ -59,9 +60,8 @@ public class RankFilters implements ExtendedPlugInFilter, DialogListener {
 	private static boolean lastDontSubtract = false;
 	//
 	// F u r t h e r c l a s s v a r i a b l e s
-	// DOES_ALL covers 8G/8C/16/32/RGB by design; DOES_64 is added explicitly
-	// because rank filters operate via a float[] cache (lossy on 64-bit input
-	// but correct -- see readLineToCache/writeLineToPixels double[] arms).
+	// DOES_ALL covers 8G/8C/16/32/RGB by design; DOES_64 is added explicitly:
+	// 64-bit images are filtered with a double[] cache in double precision.
 	int flags = DOES_ALL | DOES_64 | SUPPORTS_MASKING | KEEP_PREVIEW;
 	private ImagePlus imp;
 	private int nPasses = 1; // The number of passes (color channels * stack slices)
@@ -348,6 +348,16 @@ public class RankFilters implements ExtendedPlugInFilter, DialogListener {
 				float offset = 0;
 				if(minMaxOutliersSign == 1f && !(ip instanceof FloatProcessor))
 					offset = (float)ip.maxValue(); // background is maximum of possible range (255 or 65535)
+				if(ip instanceof DoubleProcessor) { // 64 bit: subtract in double precision
+					double[] pixels = (double[])ip.getPixels();
+					double[] snapPixels = (double[])snapIp.getPixels();
+					int width = ip.getWidth();
+					for(int y = roi.y; y < roi.y + roi.height; y++)
+						for(int ix = 0,
+								p = y * width + roi.x; ix < roi.width; ix++, p++)
+							pixels[p] = snapPixels[p] - pixels[p];
+					continue;
+				}
 				fp = ip.toFloat(ch, fp);
 				snapFp = snapIp.toFloat(ch, snapFp);
 				float[] pixels = (float[])fp.getPixels();
@@ -380,7 +390,10 @@ public class RankFilters implements ExtendedPlugInFilter, DialogListener {
 		final int cacheWidth = roi.width + 2 * kRadius;
 		final int cacheHeight = kHeight + (numThreads > 1 ? 2 * numThreads : 0);
 		// 'cache' is the input buffer. Each line y in the image is mapped onto cache line y%cacheHeight
-		final float[] cache = new float[cacheWidth * cacheHeight];
+		/* 64 bit: a double cache (no narrowing to float) */
+		final boolean wide = pixels instanceof double[];
+		final float[] cache = wide ? null : new float[cacheWidth * cacheHeight];
+		final double[] wideCache = wide ? new double[cacheWidth * cacheHeight] : null;
 		highestYinCache.set(Math.max(roi.y - kHeight / 2, 0) - 1); // this line+1 will be read into the cache first
 		final AtomicIntegerArray yForThread = new AtomicIntegerArray(numThreads); // threads announce here which line they currently process
 		for(int i = 0; i < numThreads; i++)
@@ -393,13 +406,19 @@ public class RankFilters implements ExtendedPlugInFilter, DialogListener {
 
 				final public Void call() {
 
-					doFiltering(ip, lineRadii, cache, cacheWidth, cacheHeight, filterType, minMaxOutliersSign, threshold, colorChannel, yForThread, threadNumber, nextY);
+					if(wide)
+						doFiltering(ip, lineRadii, wideCache, cacheWidth, cacheHeight, filterType, minMaxOutliersSign, threshold, colorChannel, yForThread, threadNumber, nextY);
+					else
+						doFiltering(ip, lineRadii, cache, cacheWidth, cacheHeight, filterType, minMaxOutliersSign, threshold, colorChannel, yForThread, threadNumber, nextY);
 					return null;
 				}
 			};
 		}
 		Future[] futures = ThreadUtil.start(callables);
-		doFiltering(ip, lineRadii, cache, cacheWidth, cacheHeight, filterType, minMaxOutliersSign, threshold, colorChannel, yForThread, /* threadNumber= */0, nextY);
+		if(wide)
+			doFiltering(ip, lineRadii, wideCache, cacheWidth, cacheHeight, filterType, minMaxOutliersSign, threshold, colorChannel, yForThread, /* threadNumber= */0, nextY);
+		else
+			doFiltering(ip, lineRadii, cache, cacheWidth, cacheHeight, filterType, minMaxOutliersSign, threshold, colorChannel, yForThread, /* threadNumber= */0, nextY);
 		ThreadUtil.joinAll(futures);
 		showProgress(1.0, ip instanceof ColorProcessor);
 		pass++;
@@ -667,10 +686,7 @@ public class RankFilters implements ExtendedPlugInFilter, DialogListener {
 		} else if(pixels instanceof float[]) {
 			System.arraycopy(pixels, pixelLineP + xminInside, cache, cacheLineP + padLeft, widthInside);
 		} else if(pixels instanceof double[]) {
-			// Lossy: rank filters are intrinsically float-cached. This narrows the
-			// 64-bit source to float for ranking. The result is still a float[]
-			// cache; the *output* will be written back narrowed unless writeLineToPixels
-			// is also extended (see below).
+			// Not used by the filters (64-bit images have a double cache), only narrowing to float
 			double[] dPixels = (double[])pixels;
 			for(int pp = pixelLineP + xminInside,
 					cp = cacheLineP + padLeft; pp < pixelLineP + xminInside + widthInside; pp++, cp++)
@@ -881,6 +897,380 @@ public class RankFilters implements ExtendedPlugInFilter, DialogListener {
 		int m = bufLength - 1;
 		float med = buf[n];
 		float dum;
+		while(l < m) {
+			i = l;
+			j = m;
+			do {
+				while(buf[i] < med)
+					i++;
+				while(med < buf[j])
+					j--;
+				dum = buf[j];
+				buf[j] = buf[i];
+				buf[i] = dum;
+				i++;
+				j--;
+			} while((j >= n) && (i <= n));
+			if(j < n)
+				l = i;
+			if(n < i)
+				m = j;
+			med = buf[n];
+		}
+		return med;
+	}
+
+	/* ---------------- 64 bit: the filters with a double cache (as the float versions above) ---------------- */
+
+	/* Filtering of a 64-bit image (DoubleProcessor) by one thread in double precision, as doFiltering with a float cache */
+	private void doFiltering(ImageProcessor ip, int[] lineRadii, double[] cache, int cacheWidth, int cacheHeight, int filterType, double minMaxOutliersSign, double threshold, int colorChannel, AtomicIntegerArray yForThread, int threadNumber, AtomicInteger nextY) {
+
+		if(nextY.get() < 0 || Thread.currentThread().isInterrupted())
+			return;
+		int width = ip.getWidth();
+		int height = ip.getHeight();
+		Rectangle roi = ip.getRoi();
+		int kHeight = kHeight(lineRadii);
+		int kRadius = kRadius(lineRadii);
+		int kNPoints = kNPoints(lineRadii);
+		int xmin = roi.x - kRadius;
+		int xmax = roi.x + roi.width + kRadius;
+		int[] cachePointers = makeCachePointers(lineRadii, cacheWidth);
+		int padLeft = xmin < 0 ? -xmin : 0;
+		int padRight = xmax > width ? xmax - width : 0;
+		int xminInside = xmin > 0 ? xmin : 0;
+		int xmaxInside = xmax < width ? xmax : width;
+		int widthInside = xmaxInside - xminInside;
+		boolean minOrMax = filterType == MIN || filterType == MAX;
+		boolean minOrMaxOrOutliers = minOrMax || filterType == OUTLIERS;
+		boolean sumFilter = filterType == MEAN || filterType == VARIANCE;
+		boolean medianFilter = filterType == MEDIAN || filterType == OUTLIERS;
+		double[] sums = sumFilter ? new double[3] : null; // sums[2]: the reference value of the sums
+		double[] medianBuf1 = (medianFilter || filterType == REMOVE_NAN) ? new double[kNPoints] : null;
+		double[] medianBuf2 = (medianFilter || filterType == REMOVE_NAN) ? new double[kNPoints] : null;
+		boolean smallKernel = kRadius < 2;
+		Object pixels = ip.getPixels();
+		boolean isFloat = pixels instanceof double[];
+		double maxValue = isFloat ? Double.NaN : (double)ip.maxValue();
+		double[] values = isFloat ? (double[])pixels : new double[roi.width];
+		int numThreads = yForThread.length();
+		long lastTime = System.currentTimeMillis();
+		int previousY = kHeight / 2 - cacheHeight;
+		boolean rgb = ip instanceof ColorProcessor;
+		while(true) {
+			int y = nextY.getAndIncrement(); // y of the next line that needs processing
+			if(y >= 0)
+				yForThread.set(threadNumber, y);
+			// IJ.log("thread "+threadNumber+" @y="+y+" needs"+(y-kHeight/2)+"-"+(y+kHeight/2)+" highestYinC="+highestYinCache.get());
+			boolean threadFinished = y >= roi.y + roi.height || y < 0; // y<0 if aborted
+			if(numThreads > 1 && (nThreadsWaiting.get() > 0 || threadFinished)) // 'if' is not synchronized to avoid overhead
+				// If nThreadsWaiting gets incremented to 1 after the 'if' by another thread, there will be no notifyAll.
+				// This is not an issue since the the other thread rechecking for a slow thread (synchronized, ~30 lines below)
+				// will not see the current thread being slow any more, so that other thread will not wait.
+				synchronized(this) {
+					notifyAll(); // we may have blocked another thread
+					// IJ.log("thread "+threadNumber+" @y="+y+" notifying");
+				}
+			if(threadFinished)
+				return; // all done, break the loop
+			if(threadNumber == 0) { // main thread checks for abort and ProgressBar
+				long time = System.currentTimeMillis();
+				if(time - lastTime > 100) {
+					lastTime = time;
+					showProgress((y - roi.y) / (double)(roi.height), rgb);
+					if(Thread.currentThread().isInterrupted() || (imp != null && IJ.escapePressed())) {
+						nextY.set(Integer.MIN_VALUE);
+						synchronized(this) {
+							notifyAll();
+						}
+						return;
+					}
+				}
+			}
+			for(int i = 0; i < cachePointers.length; i++) // shift kernel pointers to new line
+				cachePointers[i] = (cachePointers[i] + cacheWidth * (y - previousY)) % cache.length;
+			previousY = y;
+			if(numThreads > 1) { // thread synchronization
+				int slowestThreadY = arrayMinNonNegative(yForThread); // non-synchronized check to avoid overhead
+				if(y - slowestThreadY + kHeight > cacheHeight) { // we would overwrite data needed by another thread
+					nThreadsWaiting.incrementAndGet();
+					synchronized(this) {
+						slowestThreadY = arrayMinNonNegative(yForThread); // recheck whether we have to wait
+						if(y - slowestThreadY + kHeight > cacheHeight) {
+							do {
+								// notifyAll(); // avoid deadlock: wake up others waiting
+								// IJ.log("Thread "+threadNumber+" waiting @y="+y+" slowest@y="+slowestThreadY);
+								try {
+									wait();
+									if(nextY.get() < 0)
+										return;
+								} catch(InterruptedException e) {
+									nextY.set(Integer.MIN_VALUE);
+									notifyAll();
+									Thread.currentThread().interrupt(); // keep interrupted status (PlugInFilterRunner needs it)
+									return;
+								}
+								slowestThreadY = arrayMinNonNegative(yForThread);
+							} while(y - slowestThreadY + kHeight > cacheHeight);
+						} // if
+					}
+					nThreadsWaiting.decrementAndGet();
+				}
+			}
+			if(numThreads == 1) { // R E A D
+				int yStartReading = y == roi.y ? Math.max(roi.y - kHeight / 2, 0) : y + kHeight / 2;
+				for(int yNew = yStartReading; yNew <= y + kHeight / 2; yNew++) { // only 1 line except at start
+					readLineToCacheOrPad(pixels, width, height, roi.y, xminInside, widthInside, cache, cacheWidth, cacheHeight, padLeft, padRight, colorChannel, kHeight, yNew);
+				}
+			} else { // if no other thread is copying or if the own thread needs the data
+				if(!copyingToCache.get() || highestYinCache.get() < y + kHeight / 2)
+					synchronized(cache) {
+						copyingToCache.set(true); // copy as many new line(s) as possible into the cache
+						while(highestYinCache.get() < arrayMinNonNegative(yForThread) - kHeight / 2 + cacheHeight - 1) {
+							int yNew = highestYinCache.get() + 1;
+							readLineToCacheOrPad(pixels, width, height, roi.y, xminInside, widthInside, cache, cacheWidth, cacheHeight, padLeft, padRight, colorChannel, kHeight, yNew);
+							highestYinCache.set(yNew);
+						}
+						copyingToCache.set(false);
+					}
+			}
+			int cacheLineP = cacheWidth * (y % cacheHeight) + kRadius; // points to pixel (roi.x, y)
+			filterLine(values, width, cache, cachePointers, kNPoints, cacheLineP, roi, y, // F I L T E R
+					sums, medianBuf1, medianBuf2, minMaxOutliersSign, maxValue, isFloat, filterType, smallKernel, sumFilter, minOrMax, minOrMaxOrOutliers, threshold);
+			if(!isFloat) // Float images: data are written already during 'filterLine'
+				writeLineToPixels(values, pixels, roi.x + y * width, roi.width, colorChannel); // W R I T E
+			// IJ.log("thread "+threadNumber+" @y="+y+" line done");
+		} // while (true); loop over y (lines)
+	}
+
+	private void filterLine(double[] values, int width, double[] cache, int[] cachePointers, int kNPoints, int cacheLineP, Rectangle roi, int y, double[] sums, double[] medianBuf1, double[] medianBuf2, double minMaxOutliersSign, double maxValue, boolean isFloat, int filterType, boolean smallKernel, boolean sumFilter, boolean minOrMax, boolean minOrMaxOrOutliers, double threshold) {
+
+		int valuesP = isFloat ? roi.x + y * width : 0;
+		double max = 0f;
+		double median = Double.isNaN(cache[cacheLineP]) ? 0 : cache[cacheLineP]; // a first guess
+		boolean fullCalculation = true;
+		for(int x = 0; x < roi.width; x++, valuesP++) { // x is with respect to roi.x
+			if(fullCalculation) {
+				fullCalculation = smallKernel; // for small kernel, always use the full area, not incremental algorithm
+				if(minOrMaxOrOutliers)
+					max = getAreaMax(cache, x, cachePointers, 0, -Double.MAX_VALUE, minMaxOutliersSign);
+				if(minOrMax) {
+					values[valuesP] = max * minMaxOutliersSign;
+					continue;
+				} else if(sumFilter)
+					getAreaSums(cache, x, cachePointers, sums, cacheLineP + x);
+			} else {
+				if(minOrMaxOrOutliers) {
+					double newPointsMax = getSideMax(cache, x, cachePointers, true, minMaxOutliersSign);
+					if(newPointsMax >= max) { // compare with previous maximum 'max'
+						max = newPointsMax;
+					} else {
+						double removedPointsMax = getSideMax(cache, x, cachePointers, false, minMaxOutliersSign);
+						if(removedPointsMax >= max)
+							max = getAreaMax(cache, x, cachePointers, 1, newPointsMax, minMaxOutliersSign);
+					}
+					if(minOrMax) {
+						values[valuesP] = max * minMaxOutliersSign;
+						continue;
+					}
+				} else if(sumFilter) {
+					addSideSums(cache, x, cachePointers, sums);
+					if(Double.isNaN(sums[0])) // avoid perpetuating NaNs into remaining line
+						fullCalculation = true;
+				}
+			}
+			if(sumFilter) {
+				if(filterType == MEAN)
+					values[valuesP] = sums[0] / kNPoints + sums[2];
+				else {// Variance: sum of squares - square of sums
+					double value = (sums[1] - sums[0] * sums[0] / kNPoints) / kNPoints;
+					if(value > maxValue)
+						value = maxValue;
+					if(value < 0)
+						value = 0; // numeric noise can cause values < 0
+					values[valuesP] = value;
+				}
+			} else if(filterType == MEDIAN) {
+				if(isFloat) {
+					median = Double.isNaN(values[valuesP]) ? Double.NaN : values[valuesP]; // a first guess
+					median = getNaNAwareMedian(cache, x, cachePointers, medianBuf1, medianBuf2, kNPoints, median);
+				} else
+					median = getMedian(cache, x, cachePointers, medianBuf1, medianBuf2, kNPoints, median);
+				values[valuesP] = median;
+			} else if(filterType == OUTLIERS) {
+				double v = cache[cacheLineP + x];
+				if(v * minMaxOutliersSign + threshold < max) { // for low outliers: median can't be higher than max (minMaxOutliersSign is +1)
+					median = getMedian(cache, x, cachePointers, medianBuf1, medianBuf2, kNPoints, median);
+					if(v * minMaxOutliersSign + threshold < median * minMaxOutliersSign)
+						v = median; // beyond threshold (below if minMaxOutliersSign=+1), replace outlier by median
+				}
+				values[valuesP] = v;
+			} else if(filterType == REMOVE_NAN) { // double only; then 'values' is pixels array
+				if(Double.isNaN(values[valuesP]))
+					values[valuesP] = getNaNAwareMedian(cache, x, cachePointers, medianBuf1, medianBuf2, kNPoints, median);
+				else
+					median = values[valuesP]; // initial guess for the next point
+			}
+		} // for x
+	}
+
+	private static void readLineToCacheOrPad(Object pixels, int width, int height, int roiY, int xminInside, int widthInside, double[] cache, int cacheWidth, int cacheHeight, int padLeft, int padRight, int colorChannel, int kHeight, int y) {
+
+		int lineInCache = y % cacheHeight;
+		if(y < height) {
+			readLineToCache(pixels, y * width, xminInside, widthInside, cache, lineInCache * cacheWidth, padLeft, padRight, colorChannel);
+			if(y == 0)
+				for(int prevY = roiY - kHeight / 2; prevY < 0; prevY++) { // for y<0, pad with y=0 border pixels
+					int prevLineInCache = cacheHeight + prevY;
+					System.arraycopy(cache, 0, cache, prevLineInCache * cacheWidth, cacheWidth);
+				}
+		} else
+			System.arraycopy(cache, cacheWidth * ((height - 1) % cacheHeight), cache, lineInCache * cacheWidth, cacheWidth);
+	}
+
+	/** Reads a line of a 64-bit image into the double cache, padded with the edge pixels in x */
+	private static void readLineToCache(Object pixels, int pixelLineP, int xminInside, int widthInside, double[] cache, int cacheLineP, int padLeft, int padRight, int colorChannel) {
+
+		System.arraycopy(pixels, pixelLineP + xminInside, cache, cacheLineP + padLeft, widthInside);
+		for(int cp = cacheLineP; cp < cacheLineP + padLeft; cp++)
+			cache[cp] = cache[cacheLineP + padLeft];
+		for(int cp = cacheLineP + padLeft + widthInside; cp < cacheLineP + padLeft + widthInside + padRight; cp++)
+			cache[cp] = cache[cacheLineP + padLeft + widthInside - 1];
+	}
+
+	/** Writes a line to a 64-bit image (the values are written during filterLine already: a copy) */
+	private static void writeLineToPixels(double[] values, Object pixels, int pixelP, int length, int colorChannel) {
+
+		System.arraycopy(values, 0, pixels, pixelP, length);
+	}
+
+	private static double getAreaMax(double[] cache, int xCache0, int[] kernel, int ignoreRight, double max, double sign) {
+
+		for(int kk = 0; kk < kernel.length; kk++) { // y within the cache stripe (we have 2 kernel pointers per cache line)
+			for(int p = kernel[kk++] + xCache0; p <= kernel[kk] + xCache0 - ignoreRight; p++) {
+				double v = cache[p] * sign;
+				if(max < v)
+					max = v;
+			}
+		}
+		return max;
+	}
+
+	private static double getSideMax(double[] cache, int xCache0, int[] kernel, boolean isRight, double sign) {
+
+		double max = -Double.MAX_VALUE;
+		if(!isRight)
+			xCache0--;
+		for(int kk = isRight ? 1 : 0; kk < kernel.length; kk += 2) { // y within the cache stripe (we have 2 kernel pointers per cache line)
+			double v = cache[xCache0 + kernel[kk]] * sign;
+			if(max < v)
+				max = v;
+		}
+		return max;
+	}
+
+	/*
+	 * The sums of the differences to a reference value (sums[2], the centre pixel):
+	 * the sums of large values and their squares would lose the digits of the
+	 * variance (and of the mean) in double precision
+	 */
+	private static void getAreaSums(double[] cache, int xCache0, int[] kernel, double[] sums, int centre) {
+
+		double ref = cache[centre];
+		if(Double.isNaN(ref) || Double.isInfinite(ref))
+			ref = 0;
+		sums[2] = ref;
+		double sum = 0, sum2 = 0;
+		for(int kk = 0; kk < kernel.length; kk++) { // y within the cache stripe (we have 2 kernel pointers per cache line)
+			for(int p = kernel[kk++] + xCache0; p <= kernel[kk] + xCache0; p++) {
+				double v = cache[p] - ref;
+				sum += v;
+				sum2 += v * v;
+			}
+		}
+		sums[0] = sum;
+		sums[1] = sum2;
+		return;
+	}
+
+	private static void addSideSums(double[] cache, int xCache0, int[] kernel, double[] sums) {
+
+		double ref = sums[2], sum = 0, sum2 = 0;
+		for(int kk = 0; kk < kernel.length; /* k++;k++ below */) {
+			double v = cache[kernel[kk++] + (xCache0 - 1)] - ref; // this value is not in the kernel area any more
+			sum -= v;
+			sum2 -= v * v;
+			v = cache[kernel[kk++] + xCache0] - ref; // this value comes into the kernel area
+			sum += v;
+			sum2 += v * v;
+		}
+		sums[0] += sum;
+		sums[1] += sum2;
+		return;
+	}
+
+	private static double getMedian(double[] cache, int xCache0, int[] kernel, double[] aboveBuf, double[] belowBuf, int kNPoints, double guess) {
+
+		int nAbove = 0, nBelow = 0;
+		for(int kk = 0; kk < kernel.length; kk++) {
+			for(int p = kernel[kk++] + xCache0; p <= kernel[kk] + xCache0; p++) {
+				double v = cache[p];
+				if(v > guess) {
+					aboveBuf[nAbove] = v;
+					nAbove++;
+				} else if(v < guess) {
+					belowBuf[nBelow] = v;
+					nBelow++;
+				}
+			}
+		}
+		int half = kNPoints / 2;
+		if(nAbove > half)
+			return findNthLowestNumber(aboveBuf, nAbove, nAbove - half - 1);
+		else if(nBelow > half)
+			return findNthLowestNumber(belowBuf, nBelow, half);
+		else
+			return guess;
+	}
+
+	private static double getNaNAwareMedian(double[] cache, int xCache0, int[] kernel, double[] aboveBuf, double[] belowBuf, int kNPoints, double guess) {
+
+		int nAbove = 0, nBelow = 0;
+		for(int kk = 0; kk < kernel.length; kk++) {
+			for(int p = kernel[kk++] + xCache0; p <= kernel[kk] + xCache0; p++) {
+				double v = cache[p];
+				if(Double.isNaN(v)) {
+					kNPoints--;
+				} else if(v > guess) {
+					aboveBuf[nAbove] = v;
+					nAbove++;
+				} else if(v < guess) {
+					belowBuf[nBelow] = v;
+					nBelow++;
+				}
+			}
+		}
+		if(kNPoints == 0)
+			return Double.NaN; // only NaN data in the neighborhood?
+		int half = kNPoints / 2;
+		if(nAbove > half)
+			return findNthLowestNumber(aboveBuf, nAbove, nAbove - half - 1);
+		else if(nBelow > half)
+			return findNthLowestNumber(belowBuf, nBelow, half);
+		else
+			return guess;
+	}
+
+	/** As findNthLowestNumber of a float array, for a double array */
+	public final static double findNthLowestNumber(double[] buf, int bufLength, int n) {
+
+		// Hoare's find, algorithm, based on http://www.geocities.com/zabrodskyvlada/3alg.html
+		// Contributed by Heinz Klar
+		int i, j;
+		int l = 0;
+		int m = bufLength - 1;
+		double med = buf[n];
+		double dum;
 		while(l < m) {
 			i = l;
 			j = m;

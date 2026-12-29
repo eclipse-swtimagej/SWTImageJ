@@ -353,7 +353,8 @@ public class DoubleProcessor extends ImageProcessor {
 		}
 	}
 
-	/** Swaps the pixel and snapshot (undo) arrays. */
+	/** Swaps the pixel and snapshot (undo) arrays and the display range
+	 * with the one of the snapshot, so undo and redo also restore the contrast. */
 	public void swapPixelArrays() {
 
 		if(snapshotPixels == null)
@@ -364,6 +365,12 @@ public class DoubleProcessor extends ImageProcessor {
 			pixels[i] = snapshotPixels[i];
 			snapshotPixels[i] = pixel;
 		}
+		double t = min;
+		min = snapshotMin;
+		snapshotMin = t;
+		t = max;
+		max = snapshotMax;
+		snapshotMax = t;
 	}
 
 	public void setSnapshotPixels(Object pixels) {
@@ -827,6 +834,20 @@ public class DoubleProcessor extends ImageProcessor {
 
 	void filter3x3(int type, int[] kernel) {
 
+		double[] pixels2 = (double[])getPixelsCopy();
+		/* The rows are independent: in parallel bands for large images */
+		int rows = roiHeight;
+		if((long)roiWidth * rows < PARALLEL_PIXELS || rows < 2) {
+			filter3x3Rows(type, kernel, pixels2, roiY, roiY + rows);
+			return;
+		}
+		int band = Math.max(1, (int)Math.min(rows, (1 << 16) / Math.max(1, roiWidth)));
+		java.util.stream.IntStream.range(0, (rows + band - 1) / band).parallel().forEach(b -> filter3x3Rows(type, kernel, pixels2, roiY + b * band, Math.min(roiY + rows, roiY + b * band + band)));
+	}
+
+	/* The 3x3 filter of the rows yFrom ... yTo - 1 (pixels2: a copy of the pixels) */
+	private void filter3x3Rows(int type, int[] kernel, double[] pixels2, int yFrom, int yTo) {
+
 		double v1, v2, v3;
 		double v4, v5, v6;
 		double v7, v8, v9;
@@ -850,10 +871,8 @@ public class DoubleProcessor extends ImageProcessor {
 				scale = 1.0;
 			scale = 1.0 / scale;
 		}
-		double[] pixels2 = (double[])getPixelsCopy();
 		int xEnd = roiX + roiWidth;
-		int yEnd = roiY + roiHeight;
-		for(int y = roiY; y < yEnd; y++) {
+		for(int y = yFrom; y < yTo; y++) {
 			int p = roiX + y * width;
 			int p6 = p - (roiX > 0 ? 1 : 0);
 			int p3 = p6 - (y > 0 ? width : 0);

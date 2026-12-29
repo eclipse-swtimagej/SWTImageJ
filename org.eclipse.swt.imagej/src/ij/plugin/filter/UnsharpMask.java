@@ -9,6 +9,7 @@ import ij.ImagePlus;
 import ij.Macro;
 import ij.gui.DialogListener;
 import ij.gui.GenericDialog;
+import ij.process.DoubleProcessor;
 import ij.process.FloatProcessor;
 import ij.process.ImageProcessor;
 
@@ -41,7 +42,13 @@ public class UnsharpMask implements ExtendedPlugInFilter, DialogListener {
 	 */
 	public int setup(String arg, ImagePlus imp) {
 
-		return flags;
+		return flags(imp);
+	}
+
+	/* 64-bit images are sharpened in double precision (no conversion to float) */
+	private int flags(ImagePlus imp) {
+
+		return imp != null && imp.getBitDepth() == 64 ? flags & ~CONVERT_TO_FLOAT : flags;
 	}
 
 	/**
@@ -55,7 +62,28 @@ public class UnsharpMask implements ExtendedPlugInFilter, DialogListener {
 	 */
 	public void run(ImageProcessor ip) {
 
-		sharpenFloat((FloatProcessor)ip, sigma, (float)weight);
+		if(ip instanceof DoubleProcessor)
+			sharpenDouble((DoubleProcessor)ip, sigma, weight);
+		else
+			sharpenFloat((FloatProcessor)ip, sigma, (float)weight);
+	}
+
+	/** Unsharp Mask filtering of a 64-bit image in double precision. 'dp' must have a valid snapshot. */
+	public void sharpenDouble(DoubleProcessor dp, double sigma, double weight) {
+
+		if(gb == null)
+			gb = new GaussianBlur();
+		gb.blurGaussian(dp, sigma, sigma, 0.01);
+		if(Thread.currentThread().isInterrupted())
+			return;
+		double[] pixels = (double[])dp.getPixels();
+		double[] snapshotPixels = (double[])dp.getSnapshotPixels();
+		int width = dp.getWidth();
+		Rectangle roi = dp.getRoi();
+		for(int y = roi.y; y < roi.y + roi.height; y++)
+			for(int x = roi.x,
+					p = width * y + x; x < roi.x + roi.width; x++, p++)
+				pixels[p] = (snapshotPixels[p] - weight * pixels[p]) / (1 - weight);
 	}
 
 	/** Unsharp Mask filtering of a float image. 'fp' must have a valid snapshot. */
@@ -103,7 +131,7 @@ public class UnsharpMask implements ExtendedPlugInFilter, DialogListener {
 		if(oldMacro)
 			sigma /= 2.5;
 		IJ.register(this.getClass()); // protect static class variables (parameters) from garbage collection
-		return IJ.setupDialog(imp, flags); // ask whether to process all slices of stack (if a stack)
+		return IJ.setupDialog(imp, flags(imp)); // ask whether to process all slices of stack (if a stack)
 	}
 
 	public boolean dialogItemChanged(GenericDialog gd, TypedEvent e) {
