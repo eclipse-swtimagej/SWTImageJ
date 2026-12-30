@@ -1,5 +1,7 @@
 package ij.plugin.frame;
 
+import ij.swt.DialogLayout;
+import ij.swt.Dockable;
 import java.awt.Color;
 import java.awt.Dimension;
 import java.awt.Rectangle;
@@ -294,7 +296,11 @@ public class ColorThresholder extends PlugInFrame
 			shell.addKeyListener(ij); // ImageJ handles keyboard shortcuts
 			shell.layout();
 			shell.pack();
+			/* Changed for SWT: a larger window enlarges the plots, not smaller than its content */
+			DialogLayout.growPlots(shell, plot, splot, bplot);
 			GUI.centerOnImageJScreen(this.shell);
+			/* Changed for SWT: an embedding application may show the window in a view */
+			Dockable.mark(shell, "Color Threshold", "Color Threshold...");
 			shell.setVisible(true);
 			thread.start();
 			if (!checkImage())
@@ -1151,6 +1157,24 @@ public class ColorThresholder extends PlugInFrame
 			int[] pixels = (int[]) ip.getPixels();
 			System.arraycopy(restore, 0, pixels, 0, Math.min(numPixels, Math.min(restore.length, pixels.length)));
 		}
+	}
+
+	/**
+	 * Changed for SWT: another image has been activated. The dialog shows the new
+	 * RGB image (as a window and in a view of an embedding application, whose
+	 * hidden window is never activated; as windowActivated). User interface thread.
+	 */
+	public static void imageActivated() {
+
+		ColorThresholder ct = instance;
+		if (ct == null || ct.shell == null || ct.shell.isDisposed())
+			return;
+		ImagePlus imp = WindowManager.getCurrentImage();
+		if (imp == null || imp.getBitDepth() != 24 || imp.getID() == ct.previousImageID)
+			return;
+		ct.setup(imp);
+		if (ct.filteredB != null && !ct.filteredB.isDisposed())
+			ct.filteredB.setEnabled(true);
 	}
 
 	public void windowActivated(WindowEvent e) {

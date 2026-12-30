@@ -3,16 +3,17 @@ package ij.gui;
 import java.awt.AlphaComposite;
 import java.awt.Color;
 import java.awt.Composite;
-import java.awt.Graphics;
-import java.awt.Graphics2D;
 import java.awt.Image;
 import java.awt.image.BufferedImage;
 import java.awt.image.DirectColorModel;
+
+import org.eclipse.swt.graphics.GC;
 
 import ij.ImagePlus;
 import ij.io.FileSaver;
 import ij.process.ColorProcessor;
 import ij.process.ImageProcessor;
+import ij.swt.GCDraw;
 
 /**
  * An ImageRoi is an Roi that overlays an image.
@@ -45,9 +46,8 @@ public class ImageRoi extends Roi {
 		setStrokeColor(Color.black);
 	}
 
-	public void draw(Graphics g) {
+	public void draw(GC gc) {
 
-		Graphics2D g2d = (Graphics2D)g;
 		double mag = getMagnification();
 		/* Chart view: the corners exactly where the stretched image draws them (see ImageCanvas.fitScreenX()) */
 		boolean fit = ic != null && ic.isFitToParent();
@@ -55,11 +55,9 @@ public class ImageRoi extends Roi {
 		int sy1 = fit ? ic.fitScreenY(y) : screenY(y);
 		int sx2 = fit ? ic.fitScreenX(x + width) : screenX(x + width);
 		int sy2 = fit ? ic.fitScreenY(y + height) : screenY(y + height);
-		Composite saveComposite = null;
-		if(composite != null) {
-			saveComposite = g2d.getComposite();
-			g2d.setComposite(composite);
-		}
+		int saveAlpha = gc.getAlpha();
+		if(composite != null)
+			GCDraw.setComposite(gc, composite);
 		Image img2 = img;
 		if(angle != 0.0) {
 			ImageProcessor ip = new ColorProcessor(img);
@@ -70,11 +68,11 @@ public class ImageRoi extends Roi {
 				ip = makeZeroTransparent(ip, true);
 			img2 = ip.createImage();
 		}
-		g.drawImage(img2, sx1, sy1, sx2, sy2, 0, 0, img.getWidth(null), img.getHeight(null), null);
+		GCDraw.drawImage(gc, img2, sx1, sy1, sx2, sy2, 0, 0, img.getWidth(null), img.getHeight(null));
 		if(composite != null)
-			g2d.setComposite(saveComposite);
+			gc.setAlpha(saveAlpha);
 		if(isActiveOverlayRoi() && !overlay)
-			super.draw(g);
+			super.draw(gc);
 	}
 
 	/** Sets the composite mode. */

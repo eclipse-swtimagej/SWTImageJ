@@ -1,6 +1,6 @@
 package ij.plugin.tool;
 import org.eclipse.swt.events.MouseEvent;
-import org.jfree.swt.SWTUtils;
+import ij.swt.SWTConvert;
 
 import ij.IJ;
 import ij.ImagePlus;
@@ -42,9 +42,9 @@ public class ArrowTool extends PlugInTool {
 		int oy = ic.offScreenY(sy);
 		Roi roi = imp.getRoi();
 		if (roi!=null && (roi instanceof Arrow) && roi.contains(ox,oy))
-			roi.mouseDragged(SWTUtils.toAwtMouseEvent(e));
+			roi.mouseDragged(SWTConvert.toAwtMouseEvent(e));
 		else if (arrow!=null)
-			arrow.mouseDragged(SWTUtils.toAwtMouseEvent(e));
+			arrow.mouseDragged(SWTConvert.toAwtMouseEvent(e));
 		//e.consume();
 	}
 	
@@ -60,7 +60,7 @@ public class ArrowTool extends PlugInTool {
 		int oy = ic.offScreenY(sy);
 		Roi roi = imp.getRoi();
 		if (arrow!=null && !(roi!=null && (roi instanceof Arrow) && roi.contains(ox,oy))) {
-			arrow.mouseReleased(SWTUtils.toAwtMouseEvent(e));
+			arrow.mouseReleased(SWTConvert.toAwtMouseEvent(e));
 			//e.consume();
 		}
 		

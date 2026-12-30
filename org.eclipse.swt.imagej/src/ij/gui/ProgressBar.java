@@ -9,9 +9,9 @@ import org.eclipse.swt.events.PaintEvent;
 import org.eclipse.swt.events.PaintListener;
 import org.eclipse.swt.graphics.GC;
 import org.eclipse.swt.widgets.Display;
-import org.jfree.swt.SWTGraphics2D;
 
 import ij.macro.Interpreter;
+import ij.swt.GCDraw;
 
 /**
  * This is the progress bar that is displayed in the lower right hand corner of
@@ -61,16 +61,16 @@ public class ProgressBar extends org.eclipse.swt.widgets.Canvas implements Paint
 		height = canvasHeight - 7;
 	}
 
-	void fill3DRect(Graphics g, int x, int y, int width, int height) {
+	void fill3DRect(GC gc, int x, int y, int width, int height) {
 
-		g.setColor(fillColor);
-		g.fillRect(x + 1, y + 1, width - 2, height - 2);
-		g.setColor(frameDarker);
-		g.drawLine(x, y, x, y + height);
-		g.drawLine(x + 1, y, x + width - 1, y);
-		g.setColor(frameBrighter);
-		g.drawLine(x + 1, y + height, x + width, y + height);
-		g.drawLine(x + width, y, x + width, y + height - 1);
+		GCDraw.setColor(gc, fillColor);
+		GCDraw.fillRect(gc, x + 1, y + 1, width - 2, height - 2);
+		GCDraw.setColor(gc, frameDarker);
+		gc.drawLine(x, y, x, y + height);
+		gc.drawLine(x + 1, y, x + width - 1, y);
+		GCDraw.setColor(gc, frameBrighter);
+		gc.drawLine(x + 1, y + height, x + width, y + height);
+		gc.drawLine(x + width, y, x + width, y + height - 1);
 	}
 
 	/**
@@ -184,10 +184,9 @@ public class ProgressBar extends org.eclipse.swt.widgets.Canvas implements Paint
 
 		updateThemeColors();
 		GC gc = event.gc;
-		SWTGraphics2D g = new SWTGraphics2D(gc);
-		paint(g);
-		g.dispose();
-		// gc.dispose();
+		/* the stroke of a new Graphics2D */
+		GCDraw.setStroke(gc, new java.awt.BasicStroke());
+		paint(gc);
 	}
 
 	/*
@@ -219,28 +218,33 @@ public class ProgressBar extends org.eclipse.swt.widgets.Canvas implements Paint
 
 	public void paint(Graphics g) {
 
+		paint(GCDraw.gc(g));
+	}
+
+	public void paint(GC gc) {
+
 		if(showBar) {
-			fill3DRect(g, x - 1, y - 1, width + 1, height + 1);
-			drawBar(g);
+			fill3DRect(gc, x - 1, y - 1, width + 1, height + 1);
+			drawBar(gc);
 		} else {
-			g.setColor(backgroundColor);
-			g.fillRect(0, 0, canvasWidth, canvasHeight);
+			GCDraw.setColor(gc, backgroundColor);
+			GCDraw.fillRect(gc, 0, 0, canvasWidth, canvasHeight);
 		}
 	}
 
-	void drawBar(Graphics g) {
+	void drawBar(GC gc) {
 
 		int barEnd = (int)(width * slowX);
 		if(Toolbar.getToolId() == Toolbar.ANGLE)
-			g.setColor(Color.getHSBColor(((float)(System.currentTimeMillis() % 1000)) / 1000, 0.5f, 1.0f));
+			GCDraw.setColor(gc, Color.getHSBColor(((float)(System.currentTimeMillis() % 1000)) / 1000, 0.5f, 1.0f));
 		else
-			g.setColor(barColor);
-		g.fillRect(x, y, barEnd, height);
+			GCDraw.setColor(gc, barColor);
+		GCDraw.fillRect(gc, x, y, barEnd, height);
 		if(dualDisplay && fastX > 0) {
 			int dotPos = (int)(width * fastX);
-			g.setColor(dotColor);
+			GCDraw.setColor(gc, dotColor);
 			if(dotPos > 1 && dotPos < width - 7)
-				g.fillOval(dotPos, y + 3, 7, 7);
+				GCDraw.fillOval(gc, dotPos, y + 3, 7, 7);
 		}
 	}
 

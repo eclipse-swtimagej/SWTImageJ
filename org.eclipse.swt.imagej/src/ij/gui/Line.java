@@ -2,8 +2,6 @@ package ij.gui;
 
 import java.awt.Color;
 import java.awt.Cursor;
-import java.awt.Graphics;
-import java.awt.Graphics2D;
 import java.awt.Point;
 import java.awt.Polygon;
 import java.awt.Rectangle;
@@ -13,6 +11,8 @@ import java.awt.geom.Line2D;
 import java.awt.geom.Rectangle2D;
 import java.util.Iterator;
 import java.util.NoSuchElementException;
+
+import org.eclipse.swt.graphics.GC;
 
 import ij.IJ;
 import ij.ImagePlus;
@@ -25,6 +25,7 @@ import ij.plugin.frame.Recorder;
 import ij.process.FloatPolygon;
 import ij.process.FloatProcessor;
 import ij.process.ImageProcessor;
+import ij.swt.GCDraw;
 
 /** This class represents a straight line selection. */
 public class Line extends Roi {
@@ -428,7 +429,7 @@ public class Line extends Roi {
 	}
 
 	/** Draws this line on the image. */
-	public void draw(Graphics g) {
+	public void draw(GC gc) {
 
 		Color color = strokeColor != null ? strokeColor : ROIColor;
 		boolean isActiveOverlayRoi = !overlay && isActiveOverlayRoi();
@@ -439,7 +440,7 @@ public class Line extends Roi {
 			else
 				color = Color.cyan;
 		}
-		g.setColor(color);
+		GCDraw.setColor(gc, color);
 		x1d = getXBase() + x1R;
 		y1d = getYBase() + y1R;
 		x2d = getXBase() + x2R;
@@ -448,9 +449,9 @@ public class Line extends Roi {
 		y1 = (int)y1d;
 		x2 = (int)x2d;
 		y2 = (int)y2d;
-		ic.calculateAspectRatio();
+		calculateCanvasAspectRatio();
 		int sx1, sy1, sx2, sy2;
-		if(ic.isFitToParent()) {
+		if(canvasFitToParent()) {
 			/* Chart view: the end points exactly where the stretched image draws them (see ImageCanvas.fitScreenX()) */
 			sx1 = fitScreenXD(x1d);
 			sy1 = fitScreenYD(y1d);
@@ -464,39 +465,38 @@ public class Line extends Roi {
 		}
 		int sx3 = sx1 + (sx2 - sx1) / 2;
 		int sy3 = sy1 + (sy2 - sy1) / 2;
-		Graphics2D g2d = (Graphics2D)g;
-		setRenderingHint(g2d);
 		boolean cbar = overlay && mag < 1.0 && Math.abs(getStrokeWidth() - CalibrationBar.STROKE_WIDTH) < 0.0001;
 		if(stroke != null && !isActiveOverlayRoi && !cbar)
-			g2d.setStroke(getScaledStroke());
+			GCDraw.setStroke(gc, getScaledStroke());
 		else if(cbar)
-			g2d.setStroke(onePixelWide);
+			GCDraw.setStroke(gc, onePixelWide);
 		if(wideLine && !isActiveOverlayRoi && !cbar) {
 			double dx = sx2 - sx1;
 			double dy = sy2 - sy1;
 			double len = length(dx, dy);
 			dx *= 0.5 * mag / len; // half-pixel extension, corresponding to getFloatPolygon or convertLineToArea
 			dy *= 0.5 * mag / len;
-			g2d.draw(new Line2D.Double(sx1 - dx, sy1 - dy, sx2 + dx, sy2 + dy));
+			GCDraw.draw(gc, new Line2D.Double(sx1 - dx, sy1 - dy, sx2 + dx, sy2 + dy));
 		} else
-			g.drawLine(sx1, sy1, sx2, sy2);
+			gc.drawLine(sx1, sy1, sx2, sy2);
 		if(wideLine && !overlay) {
-			g2d.setStroke(onePixelWide);
-			g.setColor(getColor());
-			g.drawLine(sx1, sy1, sx2, sy2);
+			GCDraw.setStroke(gc, onePixelWide);
+			GCDraw.setColor(gc, getColor());
+			gc.drawLine(sx1, sy1, sx2, sy2);
 		}
 		if(!overlay) {
 			handleColor = strokeColor != null ? strokeColor : ROIColor;
-			drawHandle(g, sx1, sy1);
+			drawHandle(gc, sx1, sy1);
 			handleColor = Color.white;
-			drawHandle(g, sx2, sy2);
-			drawHandle(g, sx3, sy3);
+			drawHandle(gc, sx2, sy2);
+			drawHandle(gc, sx3, sy3);
 		}
 		if(state != NORMAL)
 			showStatus();
 		if(updateFullWindow) {
 			updateFullWindow = false;
-			imp.draw();
+			if(imp != null)
+				imp.draw();
 		}
 	}
 

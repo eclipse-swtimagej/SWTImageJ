@@ -8,7 +8,7 @@ import java.util.Vector;
 import org.eclipse.swt.events.SelectionEvent;
 import org.eclipse.swt.events.SelectionListener;
 import org.eclipse.swt.widgets.Display;
-import org.jfree.swt.SWTUtils;
+import ij.swt.SWTConvert;
 
 import ij.ImagePlus;
 import ij.WindowManager;
@@ -189,7 +189,7 @@ public class Colors implements PlugIn, SelectionListener {
 
 	public static org.eclipse.swt.graphics.Color getColorSwt(String name, Color defaultColor) {
 
-		return SWTUtils.toSwtColor(getColor(name, defaultColor));
+		return SWTConvert.toSwtColor(getColor(name, defaultColor));
 	}
 
 	/**

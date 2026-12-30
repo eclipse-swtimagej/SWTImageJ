@@ -39,7 +39,7 @@ import java.util.Vector;
 import org.eclipse.swt.SWT;
 import org.eclipse.swt.graphics.FontData;
 import org.eclipse.swt.widgets.Display;
-import org.jfree.swt.SWTUtils;
+import ij.swt.SWTConvert;
 
 import ij.gui.GUI;
 import ij.gui.GenericDialog;
@@ -632,13 +632,13 @@ public class IJ {
 			if(index2 == -1)
 				index2 = options.length();
 			String hexColor = options.substring(index1, index2);
-			optionalColor = SWTUtils.toSwtColor(Colors.decode(hexColor, null));
+			optionalColor = SWTConvert.toSwtColor(Colors.decode(hexColor, null));
 			options = options.replace(hexColor, "");
 		}
 		if(optionalColor == null) { // "red", "green", etc.
 			for(String c : Colors.colors) {
 				if(options.contains(c)) {
-					optionalColor = Colors.getColorSwt(c, SWTUtils.toAwtColor(ImageJ.backgroundColor));
+					optionalColor = Colors.getColorSwt(c, SWTConvert.toAwtColor(ImageJ.backgroundColor));
 					options = options.replace(c, "");
 					break;
 				}
@@ -661,19 +661,48 @@ public class IJ {
 		int delay = (int)Tools.parseDouble(options, defaultDelay);
 		if(delay > 8000)
 			delay = 8000;
-		String colorString = null;
 		ImageJ ij = IJ.getInstance();
-		if(flashImage) {
-			org.eclipse.swt.graphics.Color previousColor = imp.getWindow().getShell().getBackground();
-			imp.getWindow().getShell().setBackground(color);
-			if(delay > 0) {
-				wait(delay);
-				imp.getWindow().getShell().setBackground(previousColor);
+		org.eclipse.swt.widgets.Control flashed = null;
+		if(flashImage)
+			flashed = imp.getWindow().getShell();
+		else if(ij != null)
+			flashed = ij.getStatusBar();
+		if(flashed != null)
+			flash(flashed, color, flashImage ? null : ij.backgroundColor, delay);
+	}
+
+	/*
+	 * Changed for SWT: the background of a control is changed on the user
+	 * interface thread (showStatus is mostly called from macro threads). Called
+	 * from another thread, the background is restored after the delay (the call
+	 * waits as in ImageJ); called from the user interface thread it is restored
+	 * by a timer (waiting there would block the painting of the flash).
+	 * restoreColor null: the background before the flash.
+	 */
+	private static void flash(org.eclipse.swt.widgets.Control control, org.eclipse.swt.graphics.Color color, org.eclipse.swt.graphics.Color restoreColor, int delay) {
+
+		Display display = control.getDisplay();
+		org.eclipse.swt.graphics.Color[] previous = new org.eclipse.swt.graphics.Color[1];
+		Runnable restore = () -> {
+			if(!control.isDisposed())
+				control.setBackground(restoreColor != null ? restoreColor : previous[0]);
+		};
+		Runnable set = () -> {
+			if(!control.isDisposed()) {
+				previous[0] = control.getBackground();
+				control.setBackground(color);
 			}
-		} else if(ij != null) {
-			ij.getStatusBar().setBackground(color);
-			wait(delay);
-			ij.getStatusBar().setBackground(ij.backgroundColor);
+		};
+		if(Display.getCurrent() == display) {
+			set.run();
+			if(delay > 0 || restoreColor != null)
+				display.timerExec(Math.max(delay, 0), restore);
+		} else {
+			display.syncExec(set);
+			if(delay > 0)
+				wait(delay);
+			if(delay > 0 || restoreColor != null)
+				display.syncExec(restore);
 		}
 	}
 

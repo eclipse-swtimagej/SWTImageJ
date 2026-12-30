@@ -1,7 +1,8 @@
 package ij.gui;
-import java.awt.Graphics;
 import java.awt.Rectangle;
 import java.awt.event.KeyEvent;
+
+import org.eclipse.swt.graphics.GC;
 
 import ij.IJ;
 import ij.ImagePlus;
@@ -36,12 +37,12 @@ public class EllipseRoi extends PolygonRoi {
 		bounds = null;
 	}
 
-	public void draw(Graphics g) {
-		super.draw(g);
+	public void draw(GC gc) {
+		super.draw(gc);
 		if (!overlay) {
 			for (int i=0; i<handle.length; i++) {
 				
-				drawHandle(g, xp2[handle[i]], yp2[handle[i]]);
+				drawHandle(gc, xp2[handle[i]], yp2[handle[i]]);
 			}
 		}
 	}

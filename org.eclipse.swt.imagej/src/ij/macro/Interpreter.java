@@ -1750,7 +1750,8 @@ public class Interpreter implements MacroConstants {
 	final String getString() {
 
 		String str = getStringTerm();
-		while(true) {
+		/* Changed for SWT: stop after an ignored error (getToken does not advance then) */
+		while(!done) {
 			getToken();
 			if(token == '+')
 				str += getStringTerm();
@@ -1841,7 +1842,8 @@ public class Interpreter implements MacroConstants {
 
 		double value = getTerm();
 		int next;
-		while(true) {
+		/* Changed for SWT: stop after an ignored error (getToken does not advance then) */
+		while(!done) {
 			next = nextToken();
 			if(next == '+') {
 				getToken();
@@ -1860,7 +1862,8 @@ public class Interpreter implements MacroConstants {
 		double value = getFactor();
 		boolean done = false;
 		int next;
-		while(!done) {
+		/* Changed for SWT: stop after an ignored error (getToken does not advance then) */
+		while(!done && !this.done) {
 			next = nextToken();
 			switch(next) {
 				case '*':
@@ -2097,7 +2100,8 @@ public class Interpreter implements MacroConstants {
 	final double getStringExpression() {
 
 		double value = getTerm();
-		while(true) {
+		/* Changed for SWT: stop after an ignored error (getToken does not advance then) */
+		while(!done) {
 			getToken();
 			if(token == '+') {
 				getToken();

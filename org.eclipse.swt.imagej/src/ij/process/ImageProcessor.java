@@ -2162,15 +2162,38 @@ public abstract class ImageProcessor implements Cloneable {
 	 */
 	public void drawRoi(Roi roi) {
 
-		Image img = createImage();
-		Graphics g = img.getGraphics();
-		ij.ImagePlus imp = roi.getImage();
-		if(imp != null) {
-			roi.setImage(null);
-			roi.drawOverlay(g);
-			roi.setImage(imp);
-		} else
-			roi.drawOverlay(g);
+		/* As in ImageJ only RGB and 8-bit pixels are changed (others only have a display image) */
+		if(!(this instanceof ColorProcessor) && !(this instanceof ByteProcessor))
+			return;
+		Display.getDefault().syncExec(() -> {
+			org.eclipse.swt.graphics.ImageData base = createSwtImageData();
+			int[] rgb = OffscreenDrawing.drawImageCoordinates(base, true, gc -> {
+				ij.ImagePlus imp = roi.getImage();
+				if(imp != null) {
+					roi.setImage(null);
+					try {
+						roi.drawOverlayOn(gc);
+					} finally {
+						roi.setImage(imp);
+					}
+				} else
+					roi.drawOverlayOn(gc);
+			});
+			if(this instanceof ColorProcessor) {
+				/* only the drawn pixels change (the alpha bits are kept) */
+				int[] pixels = (int[])getPixels();
+				int n = Math.min(rgb.length, pixels.length);
+				for(int i = 0; i < n; i++) {
+					if(((pixels[i] ^ rgb[i]) & 0xffffff) != 0)
+						pixels[i] = (pixels[i] & 0xff000000) | (rgb[i] & 0xffffff);
+				}
+			} else {
+				/* the changed pixels get the nearest colour of the LUT (as Java2D on an indexed image) */
+				ColorModel model = getColorModel();
+				IndexColorModel lut = model instanceof IndexColorModel icm ? icm : (IndexColorModel)getDefaultColorModel();
+				OffscreenDrawing.setNearestIndices((byte[])getPixels(), OffscreenDrawing.toRGB(base), rgb, lut);
+			}
+		});
 	}
 
 	/**

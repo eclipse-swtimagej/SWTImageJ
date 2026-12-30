@@ -18,12 +18,11 @@ import org.eclipse.swt.graphics.GC;
 import org.eclipse.swt.widgets.Display;
 import org.eclipse.swt.widgets.Slider;
 import org.eclipse.swt.widgets.Text;
-import org.jfree.swt.SWTGraphics2D;
 
 import ij.Prefs;
 import ij.plugin.Colors;
-import ij.util.Java2;
 import ij.util.Tools;
+import ij.swt.GCDraw;
 
 
  /** Displays a dialog that allows the user to select a color using three sliders. */
@@ -145,18 +144,18 @@ class ColorPanel extends org.eclipse.swt.widgets.Canvas implements PaintListener
 	@Override
 	public void paintControl(PaintEvent e) {
 		GC gc = e.gc;
-		SWTGraphics2D g = new SWTGraphics2D(gc);
-		g.setColor(c);
-		g.fillRect(0, 0, width, height);
+		/* the stroke of a new Graphics2D */
+		GCDraw.setStroke(gc, new java.awt.BasicStroke());
+		GCDraw.setColor(gc, c);
+		GCDraw.fillRect(gc, 0, 0, width, height);
 		int intensity = (c.getRed()+c.getGreen()+c.getBlue())/3;
 		Color c2 = intensity<128?Color.white:Color.black;
-		g.setColor(c2);
-		g.setFont(font);
-		Java2.setAntialiasedText(g, true);
+		GCDraw.setColor(gc, c2);
+		GCDraw.setFont(gc, font);
 		String s = Colors.colorToString(c);
-		g.drawString(s, 5, height-5);
-		g.setColor(Color.black);
-		g.drawRect(0, 0, width-1, height-1);
+		GCDraw.drawString(gc, s, 5, height-5);
+		GCDraw.setColor(gc, Color.black);
+		GCDraw.drawRect(gc, 0, 0, width-1, height-1);
 		
 	}
 

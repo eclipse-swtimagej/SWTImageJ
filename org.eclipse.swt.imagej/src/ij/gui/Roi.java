@@ -26,6 +26,8 @@ import java.util.NoSuchElementException;
 import java.util.Properties;
 import java.util.Vector;
 
+import org.eclipse.swt.graphics.GC;
+
 import ij.IJ;
 import ij.ImagePlus;
 import ij.Prefs;
@@ -45,6 +47,7 @@ import ij.process.ImageProcessor;
 import ij.process.ImageStatistics;
 import ij.process.LUT;
 import ij.process.PolygonFiller;
+import ij.swt.GCDraw;
 
 /**
  * A rectangular region of interest and superclass for the other ROI classes.
@@ -214,11 +217,6 @@ public class Roi extends Object implements Cloneable, java.io.Serializable, Iter
 		clipHeight = height;
 		state = NORMAL;
 		type = RECTANGLE;
-		if(ic != null) {
-			Graphics g = ic.getGraphics();
-			draw(g);
-			g.dispose();
-		}
 		double defaultWidth = defaultStrokeWidth();
 		if(defaultWidth > 0) {
 			stroke = new BasicStroke((float)defaultWidth);
@@ -1644,7 +1642,76 @@ public class Roi extends Object implements Cloneable, java.io.Serializable, Iter
 		notifyListeners(state == MOVING ? RoiListener.MOVED : RoiListener.MODIFIED);
 	}
 
+	/**
+	 * Draws this selection with the GC of the SWT graphics (GCGraphics of the
+	 * canvas or of OffscreenDrawing).
+	 */
 	public void draw(Graphics g) {
+
+		draw(GCDraw.gc(g));
+	}
+
+	/*
+	 * Subclasses (e.g., of plugins) which still draw with Graphics: draw(Graphics) or
+	 * drawOverlay(Graphics) overridden below the class which draws with the GC. They are
+	 * drawn with Graphics on the GC (see drawOn() and drawOverlayOn()).
+	 */
+	private static final ClassValue<Boolean> DRAWS_WITH_GRAPHICS = new ClassValue<Boolean>() {
+
+		@Override
+		protected Boolean computeValue(Class<?> c) {
+
+			return overridesGraphics(c, "draw") || overridesGraphics(c, "drawOverlay");
+		}
+	};
+
+	private static boolean overridesGraphics(Class<?> c, String name) {
+
+		try {
+			Class<?> graphics = c.getMethod(name, Graphics.class).getDeclaringClass();
+			Class<?> gc = c.getMethod(name, GC.class).getDeclaringClass();
+			return graphics != gc && gc.isAssignableFrom(graphics);
+		} catch(NoSuchMethodException e) {
+			return false;
+		}
+	}
+
+	/**
+	 * Draws this selection on an SWT GC (as on the canvas), also a subclass which
+	 * overrides draw(Graphics).
+	 */
+	public final void drawOn(GC gc) {
+
+		if(DRAWS_WITH_GRAPHICS.get(getClass())) {
+			Graphics2D g = GCDraw.graphics(gc);
+			try {
+				draw(g);
+			} finally {
+				g.dispose();
+			}
+		} else
+			draw(gc);
+	}
+
+	/**
+	 * Draws this selection as an overlay on an SWT GC, also a subclass which overrides
+	 * draw(Graphics) or drawOverlay(Graphics).
+	 */
+	public final void drawOverlayOn(GC gc) {
+
+		if(DRAWS_WITH_GRAPHICS.get(getClass())) {
+			Graphics2D g = GCDraw.graphics(gc);
+			try {
+				drawOverlay(g);
+			} finally {
+				g.dispose();
+			}
+		} else
+			drawOverlay(gc);
+	}
+
+	/** Draws this selection with an SWT GC. */
+	public void draw(GC gc) {
 
 		float aspectRatioX = 1.0f;
 		float aspectRatioY = 1.0f;
@@ -1658,7 +1725,7 @@ public class Roi extends Object implements Cloneable, java.io.Serializable, Iter
 			color = fillColor;
 		if(Interpreter.isBatchMode() && imp != null && imp.getOverlay() != null && strokeColor == null && fillColor == null)
 			return;
-		g.setColor(color);
+		GCDraw.setColor(gc, color);
 		mag = getMagnification();
 		int sw = (int)(width * mag * aspectRatioX);
 		int sh = (int)(height * mag * aspectRatioY);
@@ -1684,54 +1751,53 @@ public class Roi extends Object implements Cloneable, java.io.Serializable, Iter
 		int sy2 = sy1 + sh / 2;
 		int sx3 = sx1 + sw;
 		int sy3 = sy1 + sh;
-		Graphics2D g2d = (Graphics2D)g;
 		if(stroke != null)
-			g2d.setStroke(getScaledStroke());
-		setRenderingHint(g2d);
+			GCDraw.setStroke(gc, getScaledStroke());
 		if(cornerDiameter > 0) {
 			int sArcSize = (int)Math.round(cornerDiameter * mag);
 			if(fillColor != null) {
-				g.fillRoundRect(sx1, sy1, sw, sh, sArcSize, sArcSize);
+				GCDraw.fillRoundRect(gc, sx1, sy1, sw, sh, sArcSize, sArcSize);
 				if(strokeColor != null) {
-					g.setColor(strokeColor);
-					g.drawRoundRect(sx1, sy1, sw, sh, sArcSize, sArcSize);
+					GCDraw.setColor(gc, strokeColor);
+					GCDraw.drawRoundRect(gc, sx1, sy1, sw, sh, sArcSize, sArcSize);
 				}
 			} else
-				g.drawRoundRect(sx1, sy1, sw, sh, sArcSize, sArcSize);
+				GCDraw.drawRoundRect(gc, sx1, sy1, sw, sh, sArcSize, sArcSize);
 		} else {
 			if(fillColor != null) {
 				if(!overlay && isActiveOverlayRoi()) {
-					g.setColor(Color.cyan);
-					g.drawRect(sx1, sy1, sw, sh);
+					GCDraw.setColor(gc, Color.cyan);
+					GCDraw.drawRect(gc, sx1, sy1, sw, sh);
 				} else {
 					if(!(this instanceof TextRoi)) {
-						g.fillRect(sx1, sy1, sw, sh);
+						GCDraw.fillRect(gc, sx1, sy1, sw, sh);
 						if(strokeColor != null) {
-							g.setColor(strokeColor);
-							g.drawRect(sx1, sy1, sw, sh);
+							GCDraw.setColor(gc, strokeColor);
+							GCDraw.drawRect(gc, sx1, sy1, sw, sh);
 						}
 					} else
-						g.drawRect(sx1, sy1, sw, sh);
+						GCDraw.drawRect(gc, sx1, sy1, sw, sh);
 				}
 			} else
-				g.drawRect(sx1, sy1, sw, sh);
+				GCDraw.drawRect(gc, sx1, sy1, sw, sh);
 		}
 		if(clipboard == null && !overlay) {
-			drawHandle(g, sx1, sy1);
-			drawHandle(g, sx2, sy1);
-			drawHandle(g, sx3, sy1);
-			drawHandle(g, sx3, sy2);
-			drawHandle(g, sx3, sy3);
-			drawHandle(g, sx2, sy3);
-			drawHandle(g, sx1, sy3);
-			drawHandle(g, sx1, sy2);
+			drawHandle(gc, sx1, sy1);
+			drawHandle(gc, sx2, sy1);
+			drawHandle(gc, sx3, sy1);
+			drawHandle(gc, sx3, sy2);
+			drawHandle(gc, sx3, sy3);
+			drawHandle(gc, sx2, sy3);
+			drawHandle(gc, sx1, sy3);
+			drawHandle(gc, sx1, sy2);
 		}
-		drawPreviousRoi(g);
+		drawPreviousRoi(gc);
 		if(state != NORMAL)
 			showStatus();
 		if(updateFullWindow) {
 			updateFullWindow = false;
-			imp.draw();
+			if(imp != null)
+				imp.draw();
 		}
 	}
 
@@ -1742,13 +1808,26 @@ public class Roi extends Object implements Cloneable, java.io.Serializable, Iter
 		overlay = false;
 	}
 
+	/** Draws this selection as an overlay with an SWT GC. */
+	public void drawOverlay(GC gc) {
+
+		overlay = true;
+		draw(gc);
+		overlay = false;
+	}
+
 	void drawPreviousRoi(Graphics g) {
+
+		drawPreviousRoi(GCDraw.gc(g));
+	}
+
+	void drawPreviousRoi(GC gc) {
 
 		if(previousRoi != null && previousRoi != this && previousRoi.modState != NO_MODS) {
 			if(type != POINT && previousRoi.getType() == POINT && previousRoi.modState != SUBTRACT_FROM_ROI)
 				return;
 			previousRoi.setImage(imp);
-			previousRoi.draw(g);
+			previousRoi.drawOn(gc);
 		}
 	}
 
@@ -1817,6 +1896,11 @@ public class Roi extends Object implements Cloneable, java.io.Serializable, Iter
 
 	void drawHandle(Graphics g, int x, int y) {
 
+		drawHandle(GCDraw.gc(g), x, y);
+	}
+
+	void drawHandle(GC gc, int x, int y) {
+
 		int threshold1 = 7500;
 		int threshold2 = 1500;
 		double size = (this.width * this.height) * this.mag * this.mag;
@@ -1846,15 +1930,15 @@ public class Roi extends Object implements Cloneable, java.io.Serializable, Iter
 		width += inc;
 		x -= inc / 2;
 		y -= inc / 2;
-		g.setColor(Color.black);
+		GCDraw.setColor(gc, Color.black);
 		if(width < 3) {
-			g.fillRect(x0, y0, 1, 1);
+			GCDraw.fillRect(gc, x0, y0, 1, 1);
 			return;
 		}
-		g.fillRect(x++, y++, width, width);
-		g.setColor(handleColor);
+		GCDraw.fillRect(gc, x++, y++, width, width);
+		GCDraw.setColor(gc, handleColor);
 		width -= 2;
-		g.fillRect(x, y, width, width);
+		GCDraw.fillRect(gc, x, y, width, width);
 	}
 
 	/**
@@ -3305,6 +3389,31 @@ public class Roi extends Object implements Cloneable, java.io.Serializable, Iter
 		int x = ic.toViewX(e.getX()); // chart view: the unstretched view (was multiplied by the stretch)
 		int y = ic.toViewY(e.getY());
 		handleMouseUp(x, y);
+	}
+
+	/*
+	 * The aspect ratio and the chart view of the canvas. Without a canvas (e.g.,
+	 * drawn into the pixels with ImageProcessor.drawRoi) the aspect ratio is 1.
+	 */
+	protected void calculateCanvasAspectRatio() {
+
+		if(ic != null)
+			ic.calculateAspectRatio();
+	}
+
+	protected float canvasAspectX() {
+
+		return ic != null ? ic.aspectRatioX : 1.0f;
+	}
+
+	protected float canvasAspectY() {
+
+		return ic != null ? ic.aspectRatioY : 1.0f;
+	}
+
+	protected boolean canvasFitToParent() {
+
+		return ic != null && ic.isFitToParent();
 	}
 
 	public double getXBase() {

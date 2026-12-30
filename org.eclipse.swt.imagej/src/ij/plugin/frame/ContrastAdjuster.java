@@ -1,5 +1,7 @@
 package ij.plugin.frame;
 
+import ij.swt.DialogLayout;
+import ij.swt.Dockable;
 import java.awt.Dimension;
 import java.awt.GridBagConstraints;
 import java.awt.GridBagLayout;
@@ -135,7 +137,9 @@ public class ContrastAdjuster extends PlugInDialog implements Runnable, Selectio
 					Prefs.saveLocation(LOC_KEY, ca.shell.getLocation());
 					ca.close();
 				} else {
-					instance.shell.setActive();
+					/* Not a hidden shell (a window shown in a view of an embedding application) */
+					if(instance.shell.isVisible())
+						instance.shell.setActive();
 					/* Already open: this instance is not used (see below)! */
 					shell.dispose();
 					return;
@@ -265,6 +269,15 @@ public class ContrastAdjuster extends PlugInDialog implements Runnable, Selectio
 				GUI.centerOnImageJScreen(shell);
 			shell.setSize(200, 500);
 			shell.pack();
+			/* Changed for SWT: a larger window enlarges the plot, not smaller than its content */
+			DialogLayout.growPlots(shell, plot);
+			/* Changed for SWT: an embedding application may show the window in a view */
+			if(balance)
+				Dockable.mark(shell, "Color Balance", "Color Balance...");
+			else if(windowLevel)
+				Dockable.mark(shell, "Window/Level", "Window/Level...");
+			else
+				Dockable.mark(shell, "Brightness/Contrast", "Brightness/Contrast...");
 			shell.setVisible(true);
 		});
 		if(shell.isDisposed())
@@ -1730,6 +1743,19 @@ public class ContrastAdjuster extends PlugInDialog implements Runnable, Selectio
 		WindowManager.setWindow(this);
 	}
 
+	/**
+	 * Changed for SWT: another image has been activated. The dialog shows the new
+	 * image (as a window and in a view of an embedding application, whose hidden
+	 * window is never activated). User interface thread.
+	 */
+	public static void imageActivated() {
+
+		ContrastAdjuster ca = instance;
+		if(ca == null || ca.shell == null || ca.shell.isDisposed())
+			return;
+		ca.requestSetup();
+	}
+
 	/** Resets this ContrastAdjuster and brings it to the front. */
 	public void updateAndDraw() {
 
@@ -1783,6 +1809,8 @@ class ContrastPlot extends org.eclipse.swt.widgets.Canvas implements org.eclipse
 	double scale = Prefs.getGuiScale();
 	int width = WIDTH;
 	int height = HEIGHT;
+	/* The preferred size (width and height are the size of the control) */
+	private int baseWidth, baseHeight;
 
 	public ContrastPlot(Shell shell) {
 
@@ -1790,7 +1818,22 @@ class ContrastPlot extends org.eclipse.swt.widgets.Canvas implements org.eclipse
 		addMouseListener(this);
 		width = (int)(width * 1.3); // increase size
 		height = (int)(height * 1.3); // increase size
+		baseWidth = width;
+		baseHeight = height;
 		addPaintListener(this);
+		/* Changed for SWT: the plot fills its space (e.g., a larger window or a view) */
+		addListener(SWT.Resize, e -> {
+			org.eclipse.swt.graphics.Point size = getSize();
+			int w = Math.max(32, size.x - 2), h = Math.max(16, size.y - 20);
+			if(w == width && h == height)
+				return;
+			width = w;
+			height = h;
+			if(os != null && !os.isDisposed())
+				os.dispose();
+			os = null; // drawn again in the new size
+			redraw();
+		});
 		/*
 		 * if (scale > 1.0) { width = (int) (width * scale); height = (int) (height *
 		 * scale); }
@@ -1810,8 +1853,8 @@ class ContrastPlot extends org.eclipse.swt.widgets.Canvas implements org.eclipse
 	public org.eclipse.swt.graphics.Point computeSize(int widthHint, int heightHint, boolean changed) {
 
 		org.eclipse.swt.graphics.Point size = super.computeSize(widthHint, heightHint, changed);
-		size.x = width + 2;
-		size.y = height + 20;
+		size.x = baseWidth + 2;
+		size.y = baseHeight + 20;
 		return size;
 	}
 
@@ -1959,6 +2002,29 @@ class ContrastPlot extends org.eclipse.swt.widgets.Canvas implements org.eclipse
 						columnBin[x] = i;
 					}
 				}
+				/*
+				 * Changed for SWT: a plot wider than the bins (a larger window or a view) draws
+				 * each bin as a filled bar over its x range (no gaps between the columns)
+				 */
+				int bins = 0;
+				for(int i = 0; i < 256; i++) {
+					double v = histStart + i * histBinSize;
+					if(v >= defaultMin && v <= defaultMax)
+						bins++;
+				}
+				if(bins > 0 && width - 2 > bins) {
+					for(int i = 0; i < 256; i++) {
+						double v = histStart + i * histBinSize;
+						if(!(v >= defaultMin && v <= defaultMax) || histogram[i] <= 0)
+							continue;
+						int xa = Math.max(1, xPosition(v - histBinSize / 2));
+						int xb = Math.min(width, Math.max(xa + 1, xPosition(v + histBinSize / 2)));
+						int y = Math.max(1, height - (int)((long)height * Math.min(histogram[i], hmax) / hmax));
+						gcos.setBackground(hColors != null ? hColors[lutIndex(v)] : ij.swt.Color.gray);
+						gcos.fillRectangle(xa, y, xb - xa, height - y);
+					}
+					columnCount = new int[width + 1]; // nothing more to draw
+				}
 				gcos.setBackground(ij.swt.Color.black);
 				for(int x = 1; x < width; x++) { // x=0 and x=width are the frame
 					if(columnCount[x] == 0)
@@ -1980,7 +2046,10 @@ class ContrastPlot extends org.eclipse.swt.widgets.Canvas implements org.eclipse
 			gc.fillRectangle(0, 0, width, height);
 		}
 		gc.setForeground(ij.swt.Color.black);
+		/* Changed for SWT: a smooth transfer curve */
+		gc.setAntialias(SWT.ON);
 		gc.drawLine(x1, y1, x2, y2);
+		gc.setAntialias(SWT.OFF);
 		if(!isRGB && max >= defaultMin && max <= defaultMax)
 			gc.drawLine(x2, height - 5, x2, height); // tick mark for 'max', only if inside the plot range
 		gc.drawRectangle(0, 0, width, height);

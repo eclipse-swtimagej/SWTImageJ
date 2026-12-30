@@ -3,8 +3,6 @@ package ij.gui;
 import java.awt.BasicStroke;
 import java.awt.Color;
 import java.awt.Font;
-import java.awt.Graphics;
-import java.awt.Graphics2D;
 import java.awt.Point;
 import java.awt.Polygon;
 import java.awt.RenderingHints;
@@ -13,6 +11,8 @@ import java.util.Arrays;
 import java.util.Iterator;
 import java.util.NoSuchElementException;
 import java.util.Random;
+
+import org.eclipse.swt.graphics.GC;
 
 import ij.IJ;
 import ij.ImagePlus;
@@ -28,6 +28,7 @@ import ij.process.FloatPolygon;
 import ij.process.ImageProcessor;
 import ij.util.Java2;
 import ij.util.Tools;
+import ij.swt.GCDraw;
 
 /**
  * This class represents a collection of points that can be associated with
@@ -284,7 +285,7 @@ public class PointRoi extends PolygonRoi {
 	}
 
 	/** Draws the points on the image. */
-	public void draw(Graphics g) {
+	public void draw(GC gc) {
 
 		updatePolygon();
 		if(showLabels && nPoints > 1) {
@@ -293,9 +294,7 @@ public class PointRoi extends PolygonRoi {
 			fontSize += scale * convertSizeToIndex(size);
 			fontSize = (int)Math.round(fontSize);
 			font = new Font("SansSerif", Font.PLAIN, fontSize);
-			g.setFont(font);
-			if(fontSize > 9)
-				Java2.setAntialiasedText(g, true);
+			GCDraw.setFont(gc, font);
 		}
 		int[] positions = this.positions; // use a copy to avoid NullPointerException on asynchronous change to null
 		int slice = imp != null && positions != null && imp.getStackSize() > 1 ? imp.getCurrentSlice() : 0;
@@ -311,26 +310,27 @@ public class PointRoi extends PolygonRoi {
 			fitPolygon();
 		}
 		/* Only the points in the drawn area (with the size of a point and its label around it) */
-		java.awt.Rectangle clip = g.getClipBounds();
-		if(clip == null && g instanceof org.jfree.swt.SWTGraphics2D sg && (sg.getTransform().getType() & ~AffineTransform.TYPE_TRANSLATION) == 0) {
+		java.awt.Rectangle clip = null;
+		if((GCDraw.getTransform(gc).getType() & ~AffineTransform.TYPE_TRANSLATION) == 0) {
 			/* the canvas (or the area to repaint), with a translation (smooth view) in its coordinates */
-			org.eclipse.swt.graphics.Rectangle r = sg.getGC().getClipping();
+			org.eclipse.swt.graphics.Rectangle r = gc.getClipping();
 			clip = new java.awt.Rectangle(r.x, r.y, r.width, r.height);
 		}
 		int margin = (int)Math.ceil((2 * size + 12 + (showLabels && nPoints > 1 ? 12 * fontSize : 0)) * Math.max(1.0, flattenScale));
 		int x0 = clip != null ? clip.x - margin : Integer.MIN_VALUE, y0 = clip != null ? clip.y - margin : Integer.MIN_VALUE;
 		int x1 = clip != null ? clip.x + clip.width + margin : Integer.MAX_VALUE, y1 = clip != null ? clip.y + clip.height + margin : Integer.MAX_VALUE;
-		if(!(nPoints > 100 && drawPoints(g, slice, positions, x0, y0, x1, y1)))
+		if(!(nPoints > 100 && drawPoints(gc, slice, positions, x0, y0, x1, y1)))
 			for(int i = 0; i < nPoints; i++) {
 				int x = xp2[i], y = yp2[i];
 				if(x < x0 || y < y0 || x > x1 || y > y1)
 					continue;
 				if(slice == 0 || (positions != null && (slice == positions[i] || positions[i] == 0)))
-					drawPoint(g, x, y, i + 1);
+					drawPoint(gc, x, y, i + 1);
 			}
 		if(updateFullWindow) {
 			updateFullWindow = false;
-			imp.draw();
+			if(imp != null)
+				imp.draw();
 		}
 		PointToolOptions.update();
 		flattenScale = 1.0;
@@ -343,9 +343,9 @@ public class PointRoi extends PolygonRoi {
 	 * points are drawn in the same order as point by point. Returns false if not possible (then
 	 * drawPoint() draws each point).
 	 */
-	private boolean drawPoints(Graphics g, int slice, int[] positions, int x0, int y0, int x1, int y1) {
+	private boolean drawPoints(GC gc, int slice, int[] positions, int x0, int y0, int x1, int y1) {
 
-		if(!(g instanceof org.jfree.swt.SWTGraphics2D sg) || (showLabels && nPoints > 1) || flattenScale > 1.0 || (nCounters > 1 && counters != null))
+		if((showLabels && nPoints > 1) || flattenScale > 1.0 || (nCounters > 1 && counters != null))
 			return false;
 		if(type != HYBRID && type != CROSS && type != DOT && type != CIRCLE)
 			return false;
@@ -370,10 +370,10 @@ public class PointRoi extends PolygonRoi {
 			vx[count] = x;
 			vy[count++] = y;
 		}
-		if(count >= LAYER_POINTS && drawPointLayer(sg, vx, vy, count, half))
+		if(count >= LAYER_POINTS && drawPointLayer(gc, vx, vy, count, half))
 			return true;
 		int[] grid = new int[(int)(gw * gh)];
-		PointBatch batch = new PointBatch(sg, lines);
+		PointBatch batch = new PointBatch(gc, lines);
 		int batchId = 1;
 		for(int i = 0; i < count; i++) {
 			int x = vx[i], y = vy[i];
@@ -418,7 +418,7 @@ public class PointRoi extends PolygonRoi {
 	 * same overlapping as point by point), which is drawn with one call. Returns false if not
 	 * possible (no canvas, or a monitor zoom drawn by SWT, e.g. 150 % on Windows).
 	 */
-	private boolean drawPointLayer(org.jfree.swt.SWTGraphics2D sg, int[] xs, int[] ys, int count, int half) {
+	private boolean drawPointLayer(GC gc, int[] xs, int[] ys, int count, int half) {
 
 		ImageCanvas ic = imp != null ? imp.getCanvas() : null;
 		if(ic == null || ic.isDisposed())
@@ -430,7 +430,6 @@ public class PointRoi extends PolygonRoi {
 			scale = 1;
 		else
 			return false;
-		org.eclipse.swt.graphics.GC gc = sg.getGC();
 		org.eclipse.swt.graphics.Device device = gc.getDevice();
 		/* the area of the points in the drawn area (points) */
 		org.eclipse.swt.graphics.Rectangle clip = gc.getClipping();
@@ -592,10 +591,9 @@ public class PointRoi extends PolygonRoi {
 				sgc.setBackground(device.getSystemColor(background));
 				sgc.fillRectangle(0, 0, iw, ih);
 				sgc.setAntialias(gc.getAntialias());
-				org.jfree.swt.SWTGraphics2D g2 = new org.jfree.swt.SWTGraphics2D(sgc);
+				GCDraw.setStroke(sgc, new java.awt.BasicStroke());
 				sgc.setLineAttributes(gc.getLineAttributes());
-				drawPoint(g2, half, half, 1);
-				g2.dispose();
+				drawPoint(sgc, half, half, 1);
 			}, sp, sp);
 			try {
 				org.eclipse.swt.graphics.ImageData d = img.getImageData(100 * scale);
@@ -628,22 +626,20 @@ public class PointRoi extends PolygonRoi {
 	/*
 	 * Points collected for drawing (see drawPoints()): all lines, then all fills, then all
 	 * outlines, each with the colour and stroke set once, with the same calls on the GC as
-	 * SWTGraphics2D makes for drawPoint()
+	 * drawPoint() makes
 	 */
 	private final class PointBatch {
 
-		final org.jfree.swt.SWTGraphics2D g;
-		final org.eclipse.swt.graphics.GC gc;
+		final GC gc;
 		final Color color;
 		final boolean lines, fills, outlines;
 		final int size2 = size / 2, scaledSize = (int)Math.round(size + 1);
 		int[] xs = new int[256], ys = new int[256];
 		int count;
 
-		PointBatch(org.jfree.swt.SWTGraphics2D g, boolean lines) {
+		PointBatch(GC gc, boolean lines) {
 
-			this.g = g;
-			gc = g.getGC();
+			this.gc = gc;
 			Color c = strokeColor != null ? strokeColor : ROIColor;
 			if(!overlay && isActiveOverlayRoi())
 				c = c == Color.cyan ? Color.magenta : Color.cyan;
@@ -669,11 +665,11 @@ public class PointRoi extends PolygonRoi {
 			if(count == 0)
 				return;
 			if(lines) {
-				g.setColor(type == HYBRID ? Color.white : color);
+				GCDraw.setColor(gc, type == HYBRID ? Color.white : color);
 				if(size > XXL)
-					g.setStroke(fivePixelsWide);
+					GCDraw.setStroke(gc, fivePixelsWide);
 				else if(size > LARGE)
-					g.setStroke(threePixelsWide);
+					GCDraw.setStroke(gc, threePixelsWide);
 				int d = size + 2;
 				for(int i = 0; i < count; i++) {
 					int x = xs[i], y = ys[i];
@@ -681,13 +677,11 @@ public class PointRoi extends PolygonRoi {
 					gc.drawLine(x, y - d, x, y + d);
 				}
 			}
-			if(type != CROSS && size > SMALL)
-				g.setRenderingHint(RenderingHints.KEY_ANTIALIASING, RenderingHints.VALUE_ANTIALIAS_ON);
 			if(fills) {
-				g.setColor(color);
+				GCDraw.setColor(gc, color);
 				if(size > LARGE)
-					g.setStroke(onePixelWide);
-				/* as drawPoint() with SWTGraphics2D (ovals as large as with Java2D): the background is the colour */
+					GCDraw.setStroke(gc, onePixelWide);
+				/* as drawPoint() (ovals as large as with Java2D): the background is the colour */
 				org.eclipse.swt.graphics.Color background = gc.getBackground();
 				gc.setBackground(gc.getForeground());
 				for(int i = 0; i < count; i++) {
@@ -705,11 +699,11 @@ public class PointRoi extends PolygonRoi {
 			}
 			if(outlines) {
 				if(type == CIRCLE) {
-					g.setColor(color);
+					GCDraw.setColor(gc, color);
 					if(size > LARGE)
-						g.setStroke(twoPixelsWide);
+						GCDraw.setStroke(gc, twoPixelsWide);
 				} else
-					g.setColor(Color.black);
+					GCDraw.setColor(gc, Color.black);
 				/* the outlines as large as with Java2D (see drawPoint()) */
 				for(int i = 0; i < count; i++) {
 					int x = xs[i], y = ys[i];
@@ -727,18 +721,19 @@ public class PointRoi extends PolygonRoi {
 		}
 	}
 
-	void drawPoint(Graphics g, int x, int y, int n) {
+	void drawPoint(GC gc, int x, int y, int n) {
 
 		int size2 = size / 2;
-		/* SWTGraphics2D draws and fills ovals one pixel smaller than Java2D: as large as in ImageJ */
-		int o = g instanceof org.jfree.swt.SWTGraphics2D ? 1 : 0;
+		/* SWT draws and fills ovals one pixel smaller than Java2D: as large as in ImageJ */
+		int o = 1;
 		boolean colorSet = false;
-		Graphics2D g2d = (Graphics2D)g;
 		AffineTransform saveXform = null;
 		if(flattenScale > 1.0) {
-			saveXform = g2d.getTransform();
-			g2d.translate(x, y);
-			g2d.scale(flattenScale, flattenScale);
+			saveXform = GCDraw.getTransform(gc);
+			AffineTransform t = new AffineTransform(saveXform);
+			t.translate(x, y);
+			t.scale(flattenScale, flattenScale);
+			GCDraw.setTransform(gc, t);
 			x = y = 0;
 		}
 		Color color = strokeColor != null ? strokeColor : ROIColor;
@@ -752,39 +747,37 @@ public class PointRoi extends PolygonRoi {
 			color = getColor(counters[n - 1]);
 		if(type == HYBRID || type == CROSS) {
 			if(type == HYBRID)
-				g.setColor(Color.white);
+				GCDraw.setColor(gc, Color.white);
 			else {
-				g.setColor(color);
+				GCDraw.setColor(gc, color);
 				colorSet = true;
 			}
 			if(size > XXL)
-				g2d.setStroke(fivePixelsWide);
+				GCDraw.setStroke(gc, fivePixelsWide);
 			else if(size > LARGE)
-				g2d.setStroke(threePixelsWide);
-			g.drawLine(x - (size + 2), y, x + size + 2, y);
-			g.drawLine(x, y - (size + 2), x, y + size + 2);
+				GCDraw.setStroke(gc, threePixelsWide);
+			gc.drawLine(x - (size + 2), y, x + size + 2, y);
+			gc.drawLine(x, y - (size + 2), x, y + size + 2);
 		}
-		if(type != CROSS && size > SMALL)
-			g2d.setRenderingHint(RenderingHints.KEY_ANTIALIASING, RenderingHints.VALUE_ANTIALIAS_ON);
 		if(type == HYBRID || type == DOT) {
 			if(!colorSet) {
-				g.setColor(color);
+				GCDraw.setColor(gc, color);
 				colorSet = true;
 			}
 			if(size > LARGE)
-				g2d.setStroke(onePixelWide);
+				GCDraw.setStroke(gc, onePixelWide);
 			/*
 			 * Hybrid: a round fill in the box of its black circle below (the square of ImageJ
 			 * stuck out of the circle from size LARGE on)
 			 */
 			if(size > LARGE && type == DOT)
-				g.fillOval(x - size2, y - size2, size + o, size + o);
+				GCDraw.fillOval(gc, x - size2, y - size2, size + o, size + o);
 			else if(size > LARGE && type == HYBRID)
-				g.fillOval(x - (size2 - 1), y - (size2 - 1), size - 3 + o, size - 3 + o);
+				GCDraw.fillOval(gc, x - (size2 - 1), y - (size2 - 1), size - 3 + o, size - 3 + o);
 			else if(size > SMALL && type == HYBRID)
-				g.fillOval(x - size2, y - size2, size - 1 + o, size - 1 + o);
+				GCDraw.fillOval(gc, x - size2, y - size2, size - 1 + o, size - 1 + o);
 			else
-				g.fillRect(x - size2, y - size2, size, size);
+				GCDraw.fillRect(gc, x - size2, y - size2, size, size);
 		}
 		if(showLabels && nPoints > 1) {
 			int xoffset = 2;
@@ -801,31 +794,31 @@ public class PointRoi extends PolygonRoi {
 				yoffset = yoffset - 1;
 			if(nCounters == 1) {
 				if(!colorSet)
-					g.setColor(color);
-				g.drawString("" + n, x + xoffset, y + yoffset + fontSize);
+					GCDraw.setColor(gc, color);
+				GCDraw.drawString(gc, "" + n, x + xoffset, y + yoffset + fontSize);
 			} else if(counters != null) {
-				g.setColor(getColor(counters[n - 1]));
-				g.drawString("" + counters[n - 1], x + xoffset, y + yoffset + fontSize);
+				GCDraw.setColor(gc, getColor(counters[n - 1]));
+				GCDraw.drawString(gc, "" + counters[n - 1], x + xoffset, y + yoffset + fontSize);
 			}
 		}
 		if((size > TINY || type == DOT) && (type == HYBRID || type == DOT)) {
-			g.setColor(Color.black);
+			GCDraw.setColor(gc, Color.black);
 			if(size > LARGE && type == HYBRID)
-				g.drawOval(x - (size2 - 1), y - (size2 - 1), size - 3 + o, size - 3 + o);
+				GCDraw.drawOval(gc, x - (size2 - 1), y - (size2 - 1), size - 3 + o, size - 3 + o);
 			else if(size > SMALL && type == HYBRID)
-				g.drawOval(x - size2, y - size2, size - 1 + o, size - 1 + o);
+				GCDraw.drawOval(gc, x - size2, y - size2, size - 1 + o, size - 1 + o);
 			else
-				g.drawOval(x - (size2 + 1), y - (size2 + 1), size + 1 + o, size + 1 + o);
+				GCDraw.drawOval(gc, x - (size2 + 1), y - (size2 + 1), size + 1 + o, size + 1 + o);
 		}
 		if(type == CIRCLE) {
 			int scaledSize = (int)Math.round(size + 1);
-			g.setColor(color);
+			GCDraw.setColor(gc, color);
 			if(size > LARGE)
-				g2d.setStroke(twoPixelsWide);
-			g.drawOval(x - scaledSize / 2, y - scaledSize / 2, scaledSize + o, scaledSize + o);
+				GCDraw.setStroke(gc, twoPixelsWide);
+			GCDraw.drawOval(gc, x - scaledSize / 2, y - scaledSize / 2, scaledSize + o, scaledSize + o);
 		}
 		if(saveXform != null)
-			g2d.setTransform(saveXform);
+			GCDraw.setTransform(gc, saveXform);
 	}
 
 	public void drawPixels(ImageProcessor ip) {

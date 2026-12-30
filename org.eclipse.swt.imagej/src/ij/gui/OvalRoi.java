@@ -1,17 +1,18 @@
 package ij.gui;
 
 import java.awt.Color;
-import java.awt.Graphics;
-import java.awt.Graphics2D;
 import java.awt.Polygon;
 import java.awt.geom.Ellipse2D;
 import java.awt.geom.Rectangle2D;
+
+import org.eclipse.swt.graphics.GC;
 
 import ij.ImagePlus;
 import ij.measure.Calibration;
 import ij.process.ByteProcessor;
 import ij.process.FloatPolygon;
 import ij.process.ImageProcessor;
+import ij.swt.GCDraw;
 
 /** Oval region of interest */
 public class OvalRoi extends Roi {
@@ -294,35 +295,35 @@ public class OvalRoi extends Roi {
 		bounds = null;
 	}
 
-	public void draw(Graphics g) {
+	public void draw(GC gc) {
 
 		Color color = strokeColor != null ? strokeColor : ROIColor;
 		if(fillColor != null)
 			color = fillColor;
-		g.setColor(color);
+		GCDraw.setColor(gc, color);
 		mag = getMagnification();
 		/* Also calculate aspectRatio. 1.0 for the normal image view! */
-		ic.calculateAspectRatio();
-		int sw = (int)(width * mag * ic.aspectRatioX);
-		int sh = (int)(height * mag * ic.aspectRatioY);
-		int sx1 = (int)(screenX(x) * ic.aspectRatioX);
-		int sy1 = (int)(screenY(y) * ic.aspectRatioY);
+		calculateCanvasAspectRatio();
+		int sw = (int)(width * mag * canvasAspectX());
+		int sh = (int)(height * mag * canvasAspectY());
+		int sx1 = (int)(screenX(x) * canvasAspectX());
+		int sy1 = (int)(screenY(y) * canvasAspectY());
 		/* Pyramid images (detail view): the fractional bounds exactly, otherwise as in ImageJ */
 		boolean pyramid = imp != null && imp.isViewportProviderAttached();
 		if(subPixelResolution() && bounds != null) {
-			sw = (int)(bounds.width * mag * ic.aspectRatioX);
-			sh = (int)(bounds.height * mag * ic.aspectRatioY);
+			sw = (int)(bounds.width * mag * canvasAspectX());
+			sh = (int)(bounds.height * mag * canvasAspectY());
 			if(pyramid) {
-				sx1 = (int)(screenXD(bounds.x) * ic.aspectRatioX);
-				sy1 = (int)(screenYD(bounds.y) * ic.aspectRatioY);
+				sx1 = (int)(screenXD(bounds.x) * canvasAspectX());
+				sy1 = (int)(screenYD(bounds.y) * canvasAspectY());
 			} else {
-				sx1 = screenXD((int)(bounds.x * ic.aspectRatioX));
-				sy1 = screenYD((int)(bounds.y * ic.aspectRatioY));
+				sx1 = screenXD((int)(bounds.x * canvasAspectX()));
+				sy1 = screenYD((int)(bounds.y * canvasAspectY()));
 			}
 		}
-		int sw2 = pyramid ? (int)(0.14645 * sw) : (int)(0.14645 * width * mag * ic.aspectRatioX);
-		int sh2 = pyramid ? (int)(0.14645 * sh) : (int)(0.14645 * height * mag * ic.aspectRatioY);
-		if(ic.isFitToParent()) {
+		int sw2 = pyramid ? (int)(0.14645 * sw) : (int)(0.14645 * width * mag * canvasAspectX());
+		int sh2 = pyramid ? (int)(0.14645 * sh) : (int)(0.14645 * height * mag * canvasAspectY());
+		if(canvasFitToParent()) {
 			/* Chart view: the edges exactly where the stretched image draws them (see ImageCanvas.fitScreenX()) */
 			boolean sub = subPixelResolution() && bounds != null;
 			double bx = sub ? bounds.x : x, by = sub ? bounds.y : y;
@@ -338,37 +339,36 @@ public class OvalRoi extends Roi {
 		int sy2 = sy1 + sh / 2;
 		int sx3 = sx1 + sw;
 		int sy3 = sy1 + sh;
-		Graphics2D g2d = (Graphics2D)g;
-		if(stroke != null)
-			g2d.setStroke(getScaledStroke());
-		setRenderingHint(g2d);
+				if(stroke != null)
+			GCDraw.setStroke(gc, getScaledStroke());
 		if(fillColor != null) {
 			if(!overlay && isActiveOverlayRoi()) {
-				g.setColor(Color.cyan);
-				g.drawOval(sx1, sy1, sw, sh);
+				GCDraw.setColor(gc, Color.cyan);
+				GCDraw.drawOval(gc, sx1, sy1, sw, sh);
 			} else {
-				g.fillOval(sx1, sy1, sw, sh);
+				GCDraw.fillOval(gc, sx1, sy1, sw, sh);
 				if(strokeColor != null) {
-					g.setColor(strokeColor);
-					g.drawOval(sx1, sy1, sw, sh);
+					GCDraw.setColor(gc, strokeColor);
+					GCDraw.drawOval(gc, sx1, sy1, sw, sh);
 				}
 			}
 		} else
-			g.drawOval(sx1, sy1, sw, sh);
+			GCDraw.drawOval(gc, sx1, sy1, sw, sh);
 		if(clipboard == null && !overlay) {
-			drawHandle(g, sx1 + sw2, sy1 + sh2);
-			drawHandle(g, sx3 - sw2, sy1 + sh2);
-			drawHandle(g, sx3 - sw2, sy3 - sh2);
-			drawHandle(g, sx1 + sw2, sy3 - sh2);
-			drawHandle(g, sx2, sy1);
-			drawHandle(g, sx3, sy2);
-			drawHandle(g, sx2, sy3);
-			drawHandle(g, sx1, sy2);
+			drawHandle(gc, sx1 + sw2, sy1 + sh2);
+			drawHandle(gc, sx3 - sw2, sy1 + sh2);
+			drawHandle(gc, sx3 - sw2, sy3 - sh2);
+			drawHandle(gc, sx1 + sw2, sy3 - sh2);
+			drawHandle(gc, sx2, sy1);
+			drawHandle(gc, sx3, sy2);
+			drawHandle(gc, sx2, sy3);
+			drawHandle(gc, sx1, sy2);
 		}
-		drawPreviousRoi(g);
+		drawPreviousRoi(gc);
 		if(updateFullWindow) {
 			updateFullWindow = false;
-			imp.draw();
+			if(imp != null)
+				imp.draw();
 		}
 		if(state != NORMAL)
 			showStatus();

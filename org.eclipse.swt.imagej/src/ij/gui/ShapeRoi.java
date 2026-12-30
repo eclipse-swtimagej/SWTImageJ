@@ -22,12 +22,15 @@ import java.awt.geom.RoundRectangle2D;
 import java.util.ArrayList;
 import java.util.Vector;
 
+import org.eclipse.swt.graphics.GC;
+
 import ij.measure.Calibration;
 import ij.process.FloatPolygon;
 import ij.process.ImageProcessor;
 import ij.process.PolygonFiller;
 import ij.util.FloatArray;
 import ij.util.Tools;
+import ij.swt.GCDraw;
 
 /**
  * A subclass of <code>ij.gui.Roi</code> (2D Regions Of Interest) implemented in terms of java.awt.Shape.
@@ -1290,7 +1293,7 @@ public class ShapeRoi extends Roi {
 	}
 
 	/** Non-destructively draws the shape of this object on the associated ImagePlus. */
-	public void draw(Graphics g) {
+	public void draw(GC gc) {
 
 		Color color = strokeColor != null ? strokeColor : ROIColor;
 		boolean isActiveOverlayRoi = !overlay && isActiveOverlayRoi();
@@ -1303,13 +1306,10 @@ public class ShapeRoi extends Roi {
 		}
 		if(fillColor != null)
 			color = fillColor;
-		g.setColor(color);
-		// AffineTransform aTx = (((Graphics2D)g).getDeviceConfiguration()).getDefaultTransform();
-		// Changef for SWT!
-		AffineTransform aTx = (((Graphics2D)g).getTransform());
-		Graphics2D g2d = (Graphics2D)g;
+		GCDraw.setColor(gc, color);
+		AffineTransform aTx = new AffineTransform();
 		if(stroke != null && !isActiveOverlayRoi)
-			g2d.setStroke((ic != null && ic.getCustomRoi()) || isCursor() ? stroke : getScaledStroke());
+			GCDraw.setStroke(gc, (ic != null && ic.getCustomRoi()) || isCursor() ? stroke : getScaledStroke());
 		mag = getMagnification();
 		int basex = 0, basey = 0;
 		if(ic != null) {
@@ -1317,37 +1317,43 @@ public class ShapeRoi extends Roi {
 			basex = r.x;
 			basey = r.y;
 		}
-		ic.calculateAspectRatio();
-		aTx.setTransform(mag * ic.aspectRatioX, 0.0, 0.0, mag * ic.aspectRatioY, -basex * mag * ic.aspectRatioX, -basey * mag * ic.aspectRatioY);
+		calculateCanvasAspectRatio();
+		aTx.setTransform(mag * canvasAspectX(), 0.0, 0.0, mag * canvasAspectY(), -basex * mag * canvasAspectX(), -basey * mag * canvasAspectY());
 		aTx.translate(getXBase(), getYBase());
 		if(fillColor != null) {
 			if(isActiveOverlayRoi) {
-				g2d.setColor(Color.cyan);
-				g2d.draw(aTx.createTransformedShape(shape));
+				GCDraw.setColor(gc, Color.cyan);
+				GCDraw.draw(gc, aTx.createTransformedShape(shape));
 			} else {
-				g2d.fill(aTx.createTransformedShape(shape));
+				GCDraw.fill(gc, aTx.createTransformedShape(shape));
 				if(strokeColor != null) {
-					g.setColor(strokeColor);
-					g2d.draw(aTx.createTransformedShape(shape));
+					GCDraw.setColor(gc, strokeColor);
+					GCDraw.draw(gc, aTx.createTransformedShape(shape));
 				}
 			}
 		} else
-			g2d.draw(aTx.createTransformedShape(shape));
+			GCDraw.draw(gc, aTx.createTransformedShape(shape));
 		if(stroke != null)
-			g2d.setStroke(defaultStroke);
+			GCDraw.setStroke(gc, defaultStroke);
 		if(Toolbar.getToolId() == Toolbar.OVAL)
-			drawRoiBrush(g);
+			drawRoiBrush(gc);
 		if(state != NORMAL && imp != null && imp.getRoi() != null)
 			showStatus();
 		if(updateFullWindow) {
 			updateFullWindow = false;
-			imp.draw();
+			if(imp != null)
+				imp.draw();
 		}
 	}
 
 	public void drawRoiBrush(Graphics g) {
 
-		g.setColor(ROIColor);
+		drawRoiBrush(GCDraw.gc(g));
+	}
+
+	public void drawRoiBrush(GC gc) {
+
+		GCDraw.setColor(gc, ROIColor);
 		int size = Toolbar.getBrushSize();
 		if(size == 0 || ic == null)
 			return;
@@ -1360,14 +1366,14 @@ public class ShapeRoi extends Roi {
 		int offset = (int)Math.round(ic.getMagnification() / 2.0);
 		if((osize & 1) == 0)
 			offset = 0; // not needed when brush width even
-		ic.calculateAspectRatio();
-		if(ic.isFitToParent()) {
+		calculateCanvasAspectRatio();
+		if(canvasFitToParent()) {
 			/* Chart view: the brush stretched, centred where the stretched image draws its pixel (see ImageCanvas.fitScreenX()) */
-			int w = (int)(size * ic.aspectRatioX), h = (int)(size * ic.aspectRatioY);
-			int cx = ic.fitScreenX(p.x) + (int)(offset * ic.aspectRatioX), cy = ic.fitScreenY(p.y) + (int)(offset * ic.aspectRatioY);
-			g.drawOval(cx - w / 2, cy - h / 2, w, h);
+			int w = (int)(size * canvasAspectX()), h = (int)(size * canvasAspectY());
+			int cx = ic.fitScreenX(p.x) + (int)(offset * canvasAspectX()), cy = ic.fitScreenY(p.y) + (int)(offset * canvasAspectY());
+			GCDraw.drawOval(gc, cx - w / 2, cy - h / 2, w, h);
 		} else
-			g.drawOval(ic.screenX(p.x) - size / 2 + offset, ic.screenY(p.y) - size / 2 + offset, size, size);
+			GCDraw.drawOval(gc, ic.screenX(p.x) - size / 2 + offset, ic.screenY(p.y) - size / 2 + offset, size, size);
 	}
 
 	/**

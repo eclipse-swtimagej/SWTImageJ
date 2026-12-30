@@ -1,8 +1,6 @@
 package ij.gui;
 import java.awt.BasicStroke;
 import java.awt.Color;
-import java.awt.Graphics;
-import java.awt.Graphics2D;
 import java.awt.Rectangle;
 import java.awt.Shape;
 import java.awt.Stroke;
@@ -10,9 +8,12 @@ import java.awt.geom.AffineTransform;
 import java.awt.geom.Area;
 import java.awt.geom.GeneralPath;
 
+import org.eclipse.swt.graphics.GC;
+
 import ij.ImagePlus;
 import ij.Prefs;
 import ij.process.ImageProcessor;
+import ij.swt.GCDraw;
 
 
 /** This is an Roi subclass for creating and displaying arrows. */
@@ -59,7 +60,7 @@ public class Arrow extends Line {
 	}
 
 	/** Draws this arrow on the image. */
-	public void draw(Graphics g) {
+	public void draw(GC gc) {
 		Shape shape2 = null;
 		if (doubleHeaded) {
 			flipEnds();
@@ -71,46 +72,42 @@ public class Arrow extends Line {
 			return;
 		Color color =  strokeColor!=null? strokeColor:ROIColor;
 		if (fillColor!=null) color = fillColor;
-		g.setColor(color);
-		Graphics2D g2 = (Graphics2D)g;
-		setRenderingHint(g2);
-		//AffineTransform at = g2.getDeviceConfiguration().getDefaultTransform();
-		/*Changed for SWT!*/
-		AffineTransform at = g2.getTransform();
+		GCDraw.setColor(gc, color);
+		AffineTransform at = new AffineTransform();
 		double mag = getMagnification();
 		int xbase=0, ybase=0;
 		if (ic!=null) {
 			Rectangle r = ic.getSrcRect();
 			xbase = r.x; ybase = r.y;
 		}
-		at.setTransform(mag * ic.aspectRatioX, 0.0, 0.0, mag * ic.aspectRatioY, (-xbase+0.5)*mag * ic.aspectRatioX, (-ybase+0.5)*mag * ic.aspectRatioY); //0.5: int coordinate at pixel center
+		at.setTransform(mag * canvasAspectX(), 0.0, 0.0, mag * canvasAspectY(), (-xbase+0.5)*mag * canvasAspectX(), (-ybase+0.5)*mag * canvasAspectY()); //0.5: int coordinate at pixel center
 		if (outline) {
 			float lineWidth = (float)(getOutlineWidth()*mag);
-			g2.setStroke(new BasicStroke(lineWidth, BasicStroke.CAP_BUTT, BasicStroke.JOIN_ROUND));
-			g2.draw(at.createTransformedShape(shape));
-			if (doubleHeaded) g2.draw(at.createTransformedShape(shape2));
-			g2.setStroke(defaultStroke);
+			GCDraw.setStroke(gc, new BasicStroke(lineWidth, BasicStroke.CAP_BUTT, BasicStroke.JOIN_ROUND));
+			GCDraw.draw(gc, at.createTransformedShape(shape));
+			if (doubleHeaded) GCDraw.draw(gc, at.createTransformedShape(shape2));
+			GCDraw.setStroke(gc, defaultStroke);
 		} else  {
-			g2.fill(at.createTransformedShape(shape));
-			if (doubleHeaded) g2.fill(at.createTransformedShape(shape2));
+			GCDraw.fill(gc, at.createTransformedShape(shape));
+			if (doubleHeaded) GCDraw.fill(gc, at.createTransformedShape(shape2));
 		}
 		if (!overlay) {
 			handleColor=Color.white;
 			double xm = x1d+(x2d-x1d)/2.0, ym = y1d+(y2d-y1d)/2.0;
-			if (ic.isFitToParent()) { // chart view: where the stretched image draws them (see ImageCanvas.fitScreenX())
-				drawHandle(g, fitScreenXD(x1d), fitScreenYD(y1d));
-				drawHandle(g, fitScreenXD(x2d), fitScreenYD(y2d));
-				drawHandle(g, fitScreenXD(xm), fitScreenYD(ym));
+			if (canvasFitToParent()) { // chart view: where the stretched image draws them (see ImageCanvas.fitScreenX())
+				drawHandle(gc, fitScreenXD(x1d), fitScreenYD(y1d));
+				drawHandle(gc, fitScreenXD(x2d), fitScreenYD(y2d));
+				drawHandle(gc, fitScreenXD(xm), fitScreenYD(ym));
 			} else {
-				drawHandle(g, screenXD(x1d), screenYD(y1d));
-				drawHandle(g, screenXD(x2d), screenYD(y2d));
-				drawHandle(g, screenXD(xm), screenYD(ym));
+				drawHandle(gc, screenXD(x1d), screenYD(y1d));
+				drawHandle(gc, screenXD(x2d), screenYD(y2d));
+				drawHandle(gc, screenXD(xm), screenYD(ym));
 			}
 		}
 		if (state!=NORMAL && imp!=null && imp.getRoi()!=null)
 			showStatus();
 		if (updateFullWindow) 
-			{updateFullWindow = false; imp.draw();}
+			{updateFullWindow = false; if (imp!=null) imp.draw();}
 	}
 		
 	private void flipEnds() {

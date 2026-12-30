@@ -8,7 +8,6 @@ import org.eclipse.swt.widgets.Shell;
 
 public class MessageDialog {
 
-	protected MultiLineLabel label;
 	private boolean escapePressed;
 	protected int result;
 	protected Shell shell;

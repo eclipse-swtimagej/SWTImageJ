@@ -1,9 +1,10 @@
 package ij.gui;
 
 import java.awt.Color;
-import java.awt.Graphics;
 import java.awt.Rectangle;
 import java.awt.event.KeyEvent;
+
+import org.eclipse.swt.graphics.GC;
 
 import ij.IJ;
 import ij.ImagePlus;
@@ -43,9 +44,9 @@ public class RotatedRectRoi extends PolygonRoi {
 		bounds = null;
 	}
 
-	public void draw(Graphics g) {
+	public void draw(GC gc) {
 
-		super.draw(g);
+		super.draw(gc);
 		if(!overlay && ic != null) {
 			double mag = ic.getMagnification();
 			for(int i = 0; i < 4; i++) {
@@ -53,7 +54,7 @@ public class RotatedRectRoi extends PolygonRoi {
 					handleColor = strokeColor != null ? strokeColor : ROIColor;
 				else
 					handleColor = Color.white;
-				drawHandle(g, hxs(i), hys(i));
+				drawHandle(gc, hxs(i), hys(i));
 			}
 		}
 	}

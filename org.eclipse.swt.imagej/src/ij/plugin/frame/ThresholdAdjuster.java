@@ -1,7 +1,8 @@
 package ij.plugin.frame;
 
+import ij.swt.DialogLayout;
+import ij.swt.Dockable;
 import java.awt.Dimension;
-import java.awt.Graphics;
 import java.awt.Point;
 import java.awt.event.FocusEvent;
 import java.awt.event.KeyEvent;
@@ -240,6 +241,8 @@ public class ThresholdAdjuster extends PlugInDialog implements PlugIn, Measureme
 			setB.addKeyListener(ij);
 			shell.layout(true);
 			shell.pack();
+			/* Changed for SWT: a larger window enlarges the plot, not smaller than its content */
+			DialogLayout.growPlots(shell, plot);
 			Point loc = Prefs.getLocation(LOC_KEY);
 			if(loc != null)
 				shell.setLocation(loc.x, loc.y);
@@ -247,6 +250,8 @@ public class ThresholdAdjuster extends PlugInDialog implements PlugIn, Measureme
 				GUI.centerOnImageJScreen(shell);
 			// if (IJ.isMacOSX()) setResizable(false);
 			// show();
+			/* Changed for SWT: an embedding application may show the window in a view */
+			Dockable.mark(shell, "Threshold", "Threshold...");
 			shell.setVisible(true);
 			ImagePlus imp = WindowManager.getCurrentImage();
 			ImagePlus.addImageListener(ThresholdAdjuster.this);
@@ -1119,6 +1124,24 @@ public class ThresholdAdjuster extends PlugInDialog implements PlugIn, Measureme
 		}
 	}
 
+	/**
+	 * Changed for SWT: another image has been activated. The dialog shows the new
+	 * image (as a window and in a view of an embedding application, whose hidden
+	 * window is never activated), as on the activation of its window. User interface thread.
+	 */
+	public static void imageActivated() {
+
+		ThresholdAdjuster ta = instance;
+		if(ta == null || ta.shell == null || ta.shell.isDisposed() || ta.firstActivation)
+			return;
+		ImagePlus imp = WindowManager.getCurrentImage();
+		if(imp == null || imp.getID() == ta.previousImageID)
+			return;
+		ta.windowActivated = true;
+		ta.setup(imp, false);
+		ta.updateScrollBars();
+	}
+
 	// Returns a hashcode for the specified ROI that typically changes
 	// if it is moved, even though is still the same object.
 	int roiHashCode(Roi roi) {
@@ -1147,7 +1170,13 @@ public class ThresholdAdjuster extends PlugInDialog implements PlugIn, Measureme
 
 	public static boolean isDarkBackground() {
 
-		return instance != null ? instance.darkBackgroundCheckbox.getSelection() : false;
+		ThresholdAdjuster ta = instance;
+		if(ta == null)
+			return false;
+		/* Changed for SWT: the check box in the user interface thread (called by plugins in their threads) */
+		boolean[] dark = new boolean[1];
+		ui(() -> dark[0] = ta.darkBackgroundCheckbox != null && !ta.darkBackgroundCheckbox.isDisposed() && ta.darkBackgroundCheckbox.getSelection());
+		return dark[0];
 	}
 
 	/** Returns the current thresholding method ("Default", "Huang", etc). */
@@ -1161,27 +1190,51 @@ public class ThresholdAdjuster extends PlugInDialog implements PlugIn, Measureme
 
 		if(thresholdingMethod == null)
 			return;
+		/*
+		 * Changed for SWT: the method is the first word (e.g., "Huang dark stack" of
+		 * setAutoThreshold), valid if it is one of the methods of the AutoThresholder
+		 */
+		String name = thresholdingMethod.trim();
+		int index = name.indexOf(" ");
+		if(index > 0)
+			name = name.substring(0, index);
 		boolean valid = false;
 		for(int i = 0; i < methodNames.length; i++) {
-			if(thresholdingMethod.startsWith(thresholdingMethod)) {
+			if(methodNames[i].equals(name)) {
 				valid = true;
 				break;
 			}
 		}
 		if(valid) {
-			method = thresholdingMethod;
-			int index = method.indexOf(" ");
-			if(index > 0)
-				method = method.substring(0, index);
-			if(instance != null) {
-				for(int i = 0; i < instance.methodChoice.getItemCount(); i++) {
-					final String value = instance.methodChoice.getItem(i);
-					if(value.equals(method)) {
-						instance.methodChoice.select(i);
+			method = name;
+			ThresholdAdjuster ta = instance;
+			if(ta != null) {
+				/* Changed for SWT: the combo box in the user interface thread (also called by macros) */
+				String selected = name;
+				ui(() -> {
+					if(ta.methodChoice == null || ta.methodChoice.isDisposed())
+						return;
+					for(int i = 0; i < ta.methodChoice.getItemCount(); i++) {
+						if(ta.methodChoice.getItem(i).equals(selected))
+							ta.methodChoice.select(i);
 					}
-				}
+				});
 			}
 		}
+	}
+
+	/*
+	 * Runs the access to the widgets in the user interface thread (directly or with
+	 * syncExec). Not to be called while holding the lock of the instance: the event
+	 * handlers of the user interface thread are synchronized on it!
+	 */
+	private static void ui(Runnable runnable) {
+
+		Display display = Display.getDefault();
+		if(display.getThread() == Thread.currentThread())
+			runnable.run();
+		else
+			display.syncExec(runnable);
 	}
 
 	/** Returns the current mode ("Red","B&W" or"Over/Under"). */
@@ -1193,22 +1246,29 @@ public class ThresholdAdjuster extends PlugInDialog implements PlugIn, Measureme
 	/** Sets the current mode ("Red","B&W" or"Over/Under"). */
 	public static void setMode(String tmode) {
 
-		if(instance != null)
-			synchronized(instance) {
-				ThresholdAdjuster ta = ((ThresholdAdjuster)instance);
-				if(modes[0].equals(tmode))
-					mode = 0;
-				else if(modes[1].equals(tmode))
-					mode = 1;
-				else if(modes[2].equals(tmode))
-					mode = 2;
-				else
-					return;
-				ta.setLutColor(mode);
-				ta.doStateChange = true;
-				ta.modeChoice.select(mode);
-				ta.notify();
-			}
+		ThresholdAdjuster ta = instance;
+		if(ta == null)
+			return;
+		int newMode;
+		if(modes[0].equals(tmode))
+			newMode = 0;
+		else if(modes[1].equals(tmode))
+			newMode = 1;
+		else if(modes[2].equals(tmode))
+			newMode = 2;
+		else
+			return;
+		/* Changed for SWT: the combo box in the user interface thread, before the lock (see ui()) */
+		ui(() -> {
+			if(ta.modeChoice != null && !ta.modeChoice.isDisposed())
+				ta.modeChoice.select(newMode);
+		});
+		synchronized(ta) {
+			mode = newMode;
+			ta.setLutColor(mode);
+			ta.doStateChange = true;
+			ta.notify();
+		}
 	}
 
 	@Override
@@ -1229,14 +1289,17 @@ class ThresholdPlot extends org.eclipse.swt.widgets.Canvas implements Measuremen
 	double scale = Prefs.getGuiScale();
 	int width = (int)Math.round(256 * scale);
 	int height = (int)Math.round(48 * scale);
+	/* The preferred size (width and height are the size of the control) */
+	private final int baseWidth = width, baseHeight = height;
 	int lowerThreshold = -1;
 	int upperThreshold = (int)Math.round(170 * scale);
+	/* The thresholds as histogram bins (0-255), drawn at the width of the plot */
+	private int lowerBin = -1, upperBin = 170;
 	ImageStatistics stats;
 	int[] histogram;
 	org.eclipse.swt.graphics.Color[] hColors;
 	int hmax; // maximum of histogram to display
 	public org.eclipse.swt.graphics.Image os;
-	Graphics osg;
 	int mode;
 	int originalModeCount;
 	double stackMin, stackMax;
@@ -1251,6 +1314,20 @@ class ThresholdPlot extends org.eclipse.swt.widgets.Canvas implements Measuremen
 		addMouseListener(this);
 		addPaintListener(this);
 		setSize(width + 2, height + 2);
+		/* Changed for SWT: the plot fills its space (e.g., a larger window or a view) */
+		addListener(SWT.Resize, e -> {
+			org.eclipse.swt.graphics.Point size = getSize();
+			int w = Math.max(64, size.x - 2), h = Math.max(16, size.y - 20);
+			if(w == width && h == height)
+				return;
+			width = w;
+			height = h;
+			setThreshold(lowerBin, upperBin);
+			if(os != null && !os.isDisposed())
+				os.dispose();
+			os = null; // drawn again in the new size
+			redraw();
+		});
 	}
 
 	/**
@@ -1265,8 +1342,8 @@ class ThresholdPlot extends org.eclipse.swt.widgets.Canvas implements Measuremen
 	public org.eclipse.swt.graphics.Point computeSize(int widthHint, int heightHint, boolean changed) {
 
 		org.eclipse.swt.graphics.Point size = super.computeSize(widthHint, heightHint, changed);
-		size.x = width + 2;
-		size.y = height + 20;
+		size.x = baseWidth + 2;
+		size.y = baseHeight + 20;
 		return size;
 	}
 
@@ -1387,31 +1464,24 @@ class ThresholdPlot extends org.eclipse.swt.widgets.Canvas implements Measuremen
 		if(histogram != null) {
 			// os is disposed in the setHistogram method!
 			if(os == null && hmax > 0) {
-				/*
-				 * os = createImage(width,height); osg = os.getGraphics();
-				 */
 				// os is disposed in the setHistogram method!
 				os = new org.eclipse.swt.graphics.Image(Display.getDefault(), width, height);
 				gcos = new GC(os);
-				// if (scale > 1)
-				// ((Graphics2D) osg).setStroke(new BasicStroke((float) scale));
 				gcos.setForeground(ij.swt.Color.white);
 				gcos.fillRectangle(0, 0, width, height);
 				gcos.setForeground(ij.swt.Color.gray);
 				double scale2 = width / 256.0;
-				int barWidth = 1;
-				if(scale > 1)
-					barWidth = 2;
-				if(scale > 2)
-					barWidth = 3;
+				/* Changed for SWT: bars as wide as a bin at the width of the plot */
+				int barWidth = Math.max(1, (int)Math.ceil(scale2));
 				for(int i = 0; i < 256; i++) {
 					if(hColors != null)
 						gcos.setForeground(hColors[i]);
+					/* Changed for SWT: each bin over its x range (no gaps or overlaps at any width) */
 					int x = (int)(i * scale2);
-					for(int j = 0; j < barWidth; j++)
+					int bw = Math.max(1, Math.min(barWidth, (int)((i + 1) * scale2) - x));
+					for(int j = 0; j < bw; j++)
 						gcos.drawLine(x + j, height, x + j, height - ((int)(height * histogram[i] + hmax - 1) / hmax));
 				}
-				// osg.dispose();
 			}
 			if(os == null)
 				return;
@@ -1425,6 +1495,18 @@ class ThresholdPlot extends org.eclipse.swt.widgets.Canvas implements Measuremen
 		gc.drawRectangle(0, 0, width + 1, height + 1);
 		if(lowerThreshold == -1)
 			return;
+		/* Changed for SWT: the thresholded range(s) lightly tinted in the color of the mode */
+		gc.setAlpha(40);
+		if(mode == ThresholdAdjuster.OVER_UNDER) {
+			gc.setBackground(ij.swt.Color.blue);
+			gc.fillRectangle(1, 1, Math.max(0, lowerThreshold), height);
+			gc.setBackground(ij.swt.Color.green);
+			gc.fillRectangle(upperThreshold + 2, 1, Math.max(0, width - upperThreshold - 1), height);
+		} else {
+			gc.setBackground(mode == ThresholdAdjuster.RED ? ij.swt.Color.red : ij.swt.Color.black);
+			gc.fillRectangle(lowerThreshold + 1, 1, Math.max(0, upperThreshold - lowerThreshold + 1), height);
+		}
+		gc.setAlpha(255);
 		if(mode == ThresholdAdjuster.OVER_UNDER) {
 			gc.setForeground(ij.swt.Color.blue);
 			gc.drawRectangle(0, 0, lowerThreshold, height + 1);
@@ -1443,8 +1525,12 @@ class ThresholdPlot extends org.eclipse.swt.widgets.Canvas implements Measuremen
 
 	void setThreshold(int min, int max) {
 
-		lowerThreshold = (int)Math.round(min * scale);
-		upperThreshold = (int)Math.round(max * scale);
+		lowerBin = min;
+		upperBin = max;
+		/* Changed for SWT: at the width of the plot (scaled with the window or view) */
+		double scale2 = width / 256.0;
+		lowerThreshold = min < 0 ? min : (int)Math.round(min * scale2);
+		upperThreshold = (int)Math.round(max * scale2);
 	}
 
 	public void mousePressed(MouseEvent e) {

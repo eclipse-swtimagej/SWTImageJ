@@ -2,12 +2,12 @@ package ij.gui;
 
 import java.awt.Color;
 import java.awt.Event;
-import java.awt.Graphics;
-import java.awt.Graphics2D;
 import java.awt.Polygon;
 import java.awt.Rectangle;
 import java.awt.event.MouseEvent;
 import java.awt.geom.GeneralPath;
+
+import org.eclipse.swt.graphics.GC;
 
 import ij.IJ;
 import ij.ImagePlus;
@@ -19,6 +19,7 @@ import ij.plugin.frame.Recorder;
 import ij.process.FloatPolygon;
 import ij.process.ImageProcessor;
 import ij.process.PolygonFiller;
+import ij.swt.GCDraw;
 
 /**
  * This class represents a polygon region of interest or polyline of interest.
@@ -224,7 +225,7 @@ public class PolygonRoi extends Roi {
 		boxSize = (int)(boxSize * Prefs.getGuiScale());
 	}
 
-	private void drawStartBox(Graphics g) {
+	private void drawStartBox(GC gc) {
 
 		if(type != ANGLE) {
 			/*
@@ -245,11 +246,11 @@ public class PolygonRoi extends Roi {
 			 * up with vertex 0's actual handle, regardless of that rounding.
 			 */
 			int half = boxSize / 2;
-			g.drawRect(xp2[0] - half, yp2[0] - half, boxSize, boxSize);
+			GCDraw.drawRect(gc, xp2[0] - half, yp2[0] - half, boxSize, boxSize);
 		}
 	}
 
-	public void draw(Graphics g) {
+	public void draw(GC gc) {
 
 		updatePolygon();
 		Color color = strokeColor != null ? strokeColor : ROIColor;
@@ -267,100 +268,99 @@ public class PolygonRoi extends Roi {
 			color = fillColor;
 			fill = true;
 		}
-		g.setColor(color);
-		Graphics2D g2d = (Graphics2D)g;
-		setRenderingHint(g2d);
+		GCDraw.setColor(gc, color);
 		if(stroke != null && !isActiveOverlayRoi)
-			g2d.setStroke(getScaledStroke());
+			GCDraw.setStroke(gc, getScaledStroke());
 		if(xSpline != null) {
 			xSplineTemp = new float[xSpline.length];
 			ySplineTemp = new float[ySpline.length];
 			/* Scale according to aspect ratio! */
-			if(ic.isFitToParent()) {
-				ic.calculateAspectRatio();
+			if(canvasFitToParent()) {
+				calculateCanvasAspectRatio();
 				for(int i = 0; i < xSpline.length; i++) {
 					/*
 					 * When we draw we have to store the values in a temp array! Else we constantly
 					 * multiply the spline arrays!
 					 */
-					xSplineTemp[i] = xSpline[i] * ic.aspectRatioX;
-					ySplineTemp[i] = ySpline[i] * ic.aspectRatioY;
+					xSplineTemp[i] = xSpline[i] * canvasAspectX();
+					ySplineTemp[i] = ySpline[i] * canvasAspectY();
 				}
 				fitPolygon();
 				/* Important to rescale to the normal ImageJ view (isotropic)! */
 			} else {
-				ic.calculateAspectRatio();
+				calculateCanvasAspectRatio();
 				for(int i = 0; i < xSpline.length; i++) {
-					xSplineTemp[i] = xSpline[i] * ic.aspectRatioX;
-					ySplineTemp[i] = ySpline[i] * ic.aspectRatioY;
+					xSplineTemp[i] = xSpline[i] * canvasAspectX();
+					ySplineTemp[i] = ySpline[i] * canvasAspectY();
 				}
 			}
 			if(type == POLYLINE || type == FREELINE) {
 				for(int i = 0; i < xSpline.length; i++) {
-					xSplineTemp[i] = xSpline[i] * ic.aspectRatioX;
-					ySplineTemp[i] = ySpline[i] * ic.aspectRatioY;
+					xSplineTemp[i] = xSpline[i] * canvasAspectX();
+					ySplineTemp[i] = ySpline[i] * canvasAspectY();
 				}
 				/* Draw with the temp array for the aspect ratio! */
-				drawSpline(g, xSplineTemp, ySplineTemp, splinePoints, false, fill, isActiveOverlayRoi);
+				drawSpline(gc, xSplineTemp, ySplineTemp, splinePoints, false, fill, isActiveOverlayRoi);
 				if(wideLine && !overlay) {
-					g2d.setStroke(onePixelWide);
-					g.setColor(getColor());
+					GCDraw.setStroke(gc, onePixelWide);
+					GCDraw.setColor(gc, getColor());
 					/* Draw with the temp array for the aspect ratio! */
-					drawSpline(g, xSplineTemp, ySplineTemp, splinePoints, false, fill, isActiveOverlayRoi);
+					drawSpline(gc, xSplineTemp, ySplineTemp, splinePoints, false, fill, isActiveOverlayRoi);
 				}
 			} else /* Draw with the temp array for the aspect ratio! */
-				drawSpline(g, xSplineTemp, ySplineTemp, splinePoints, true, fill, isActiveOverlayRoi);
+				drawSpline(gc, xSplineTemp, ySplineTemp, splinePoints, true, fill, isActiveOverlayRoi);
 		} else {
 			/* Scale according to aspect ratio! */
-			if(ic.isFitToParent()) {
-				ic.calculateAspectRatio();
+			if(canvasFitToParent()) {
+				calculateCanvasAspectRatio();
 				fitPolygon();
 			}
 			if(type == POLYLINE || type == FREELINE || type == ANGLE || (state == CONSTRUCTING && !(this instanceof RotatedRectRoi))) {
-				g.drawPolyline(xp2, yp2, nPoints);
+				GCDraw.drawPolyline(gc, xp2, yp2, nPoints);
 				if(wideLine && !overlay) {
-					g2d.setStroke(onePixelWide);
-					g.setColor(getColor());
-					g.drawPolyline(xp2, yp2, nPoints);
+					GCDraw.setStroke(gc, onePixelWide);
+					GCDraw.setColor(gc, getColor());
+					GCDraw.drawPolyline(gc, xp2, yp2, nPoints);
 				}
 			} else {
 				if(fill) {
 					if(isActiveOverlayRoi) {
-						g.setColor(Color.cyan);
-						g.drawPolygon(xp2, yp2, nPoints);
+						GCDraw.setColor(gc, Color.cyan);
+						GCDraw.drawPolygon(gc, xp2, yp2, nPoints);
 					} else
-						g.fillPolygon(xp2, yp2, nPoints);
+						GCDraw.fillPolygon(gc, xp2, yp2, nPoints);
 					if(strokeColor != null) {
-						g.setColor(strokeColor);
-						g.drawPolygon(xp2, yp2, nPoints);
+						GCDraw.setColor(gc, strokeColor);
+						GCDraw.drawPolygon(gc, xp2, yp2, nPoints);
 					}
 				} else
-					g.drawPolygon(xp2, yp2, nPoints);
+					GCDraw.drawPolygon(gc, xp2, yp2, nPoints);
 			}
 			if(state == CONSTRUCTING && type != FREEROI && type != FREELINE)
-				drawStartBox(g);
+				drawStartBox(gc);
 		}
 		if(hasHandles && clipboard == null && !overlay) {
 			if(activeHandle > 0)
-				drawHandle(g, xp2[activeHandle - 1], yp2[activeHandle - 1]);
+				drawHandle(gc, xp2[activeHandle - 1], yp2[activeHandle - 1]);
 			if(activeHandle < nPoints - 1)
-				drawHandle(g, xp2[activeHandle + 1], yp2[activeHandle + 1]);
+				drawHandle(gc, xp2[activeHandle + 1], yp2[activeHandle + 1]);
 			handleColor = strokeColor != null ? strokeColor : ROIColor;
-			drawHandle(g, xp2[0], yp2[0]);
+			drawHandle(gc, xp2[0], yp2[0]);
 			handleColor = Color.white;
 			for(int i = 1; i < nPoints; i++)
-				drawHandle(g, xp2[i], yp2[i]);
+				drawHandle(gc, xp2[i], yp2[i]);
 		}
-		drawPreviousRoi(g);
+		drawPreviousRoi(gc);
 		if(!(state == MOVING_HANDLE || state == CONSTRUCTING || state == NORMAL))
 			showStatus();
 		if(updateFullWindow) {
 			updateFullWindow = false;
-			imp.draw();
+			if(imp != null)
+				imp.draw();
 		}
 	}
 
-	private void drawSpline(Graphics g, float[] xpoints, float[] ypoints, int npoints, boolean closed, boolean fill, boolean isActiveOverlayRoi) {
+	private void drawSpline(GC gc, float[] xpoints, float[] ypoints, int npoints, boolean closed, boolean fill, boolean isActiveOverlayRoi) {
 
 		if(xpoints == null || xpoints.length == 0)
 			return;
@@ -373,10 +373,9 @@ public class PolygonRoi extends Roi {
 			} catch(Exception e) {
 			}
 		/* Calculate the aspect ratio for an anisotropic view! */
-		double xd = getXBase() * ic.aspectRatioX;
-		double yd = getYBase() * ic.aspectRatioY;
-		Graphics2D g2d = (Graphics2D)g;
-		GeneralPath path = new GeneralPath();
+		double xd = getXBase() * canvasAspectX();
+		double yd = getYBase() * canvasAspectY();
+				GeneralPath path = new GeneralPath();
 		path.moveTo(screenXD(xpoints[0] + xd), screenYD(ypoints[0] + yd));
 		if(doScaling) {
 			for(int i = 1; i < npoints; i++)
@@ -394,16 +393,16 @@ public class PolygonRoi extends Roi {
 			path.lineTo(screenXD(xpoints[0] + xd), screenYD(ypoints[0] + yd));
 		if(fill) {
 			if(isActiveOverlayRoi) {
-				g2d.setColor(Color.cyan);
-				g2d.draw(path);
+				GCDraw.setColor(gc, Color.cyan);
+				GCDraw.draw(gc, path);
 			} else
-				g2d.fill(path);
+				GCDraw.fill(gc, path);
 			if(strokeColor != null) {
-				g.setColor(strokeColor);
-				g2d.draw(path);
+				GCDraw.setColor(gc, strokeColor);
+				GCDraw.draw(gc, path);
 			}
 		} else
-			g2d.draw(path);
+			GCDraw.draw(gc, path);
 	}
 
 	public void drawPixels(ImageProcessor ip) {
@@ -503,7 +502,7 @@ public class PolygonRoi extends Roi {
 
 	public void mouseMoved(MouseEvent e) {
 
-		ic.calculateAspectRatio();
+		calculateCanvasAspectRatio();
 		int sx = ic.toViewX(e.getX());
 		int sy = ic.toViewY(e.getY());
 		// int sx = e.getX();
@@ -1470,9 +1469,9 @@ public class PolygonRoi extends Roi {
 		int halfSize = size / 2;
 		int handle = -1;
 		int sx2, sy2;
-		boolean fit = ic != null && ic.isFitToParent();
+		boolean fit = canvasFitToParent();
 		/* Chart view: compared on the screen, where the handles are drawn (xp2, yp2): the same size in x and y */
-		int mx = fit ? (int)Math.round(sx * ic.aspectRatioX) : sx, my = fit ? (int)Math.round(sy * ic.aspectRatioY) : sy;
+		int mx = fit ? (int)Math.round(sx * canvasAspectX()) : sx, my = fit ? (int)Math.round(sy * canvasAspectY()) : sy;
 		for(int i = 0; i < nPoints; i++) {
 			sx2 = xp2[i] - halfSize;
 			sy2 = yp2[i] - halfSize;

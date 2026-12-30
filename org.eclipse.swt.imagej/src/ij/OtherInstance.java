@@ -8,9 +8,15 @@ import java.io.IOException;
 import java.io.InputStream;
 import java.io.ObjectInputStream;
 import java.io.ObjectOutputStream;
+import java.io.Serializable;
 import java.lang.reflect.Method;
+import java.net.InetAddress;
+import java.net.ServerSocket;
+import java.net.Socket;
 import java.rmi.Remote;
 import java.rmi.RemoteException;
+import java.rmi.server.RMIClientSocketFactory;
+import java.rmi.server.RMIServerSocketFactory;
 import java.rmi.server.UnicastRemoteObject;
 import java.util.Properties;
 
@@ -168,11 +174,30 @@ public class OtherInstance {
 	static Implementation implementation;
 
 	public static void startServer() {
+		/* with remote control (opt-in): connections from this computer only */
+		startServer(Boolean.getBoolean("swtimagej.remote"));
+	}
+
+	/**
+	 * Starts the server for remote control by another process (e.g., tests that
+	 * send macros, see ImageJ: system property "swtimagej.remote"). Does nothing
+	 * if the server already runs.
+	 *
+	 * @param localOnly
+	 *            accept connections from this computer only (the server socket
+	 *            is bound to the loopback address)
+	 */
+	public static synchronized void startServer(boolean localOnly) {
+		if (stub!=null)
+			return;
 		if (IJ.debugMode)
 			System.err.println("OtherInstance: starting server");
 		try {
 			implementation = new Implementation();
-			stub = (ImageJInstance)UnicastRemoteObject.exportObject(implementation, 0);
+			if (localOnly)
+				stub = (ImageJInstance)UnicastRemoteObject.exportObject(implementation, 0, new LoopbackClientSocketFactory(), new LoopbackServerSocketFactory());
+			else
+				stub = (ImageJInstance)UnicastRemoteObject.exportObject(implementation, 0);
 
 			// Write serialized object
 			String path = getStubPath();
@@ -189,6 +214,33 @@ public class OtherInstance {
 				System.err.println("Server exception: " + e);
 				e.printStackTrace();
 			}
+		}
+	}
+
+	/* The server socket on the loopback address only */
+	static class LoopbackServerSocketFactory implements RMIServerSocketFactory {
+		public ServerSocket createServerSocket(int port) throws IOException {
+			return new ServerSocket(port, 0, InetAddress.getLoopbackAddress());
+		}
+		public boolean equals(Object o) {
+			return o instanceof LoopbackServerSocketFactory;
+		}
+		public int hashCode() {
+			return LoopbackServerSocketFactory.class.hashCode();
+		}
+	}
+
+	/* The client connects to the loopback address (serialized with the stub) */
+	static class LoopbackClientSocketFactory implements RMIClientSocketFactory, Serializable {
+		private static final long serialVersionUID = 1L;
+		public Socket createSocket(String host, int port) throws IOException {
+			return new Socket(InetAddress.getLoopbackAddress(), port);
+		}
+		public boolean equals(Object o) {
+			return o instanceof LoopbackClientSocketFactory;
+		}
+		public int hashCode() {
+			return LoopbackClientSocketFactory.class.hashCode();
 		}
 	}
 

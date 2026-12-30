@@ -9,6 +9,8 @@ import java.awt.geom.AffineTransform;
 import java.awt.geom.Rectangle2D;
 import java.awt.image.BufferedImage;
 
+import org.eclipse.swt.graphics.GC;
+
 import ij.IJ;
 import ij.ImageJ;
 import ij.ImagePlus;
@@ -19,6 +21,7 @@ import ij.plugin.frame.Recorder;
 import ij.process.ImageProcessor;
 import ij.util.Java2;
 import ij.util.Tools;
+import ij.swt.GCDraw;
 
 
 /** This class is a rectangular ROI containing text. */
@@ -254,13 +257,13 @@ public class TextRoi extends Roi {
 	}
 
 	/** Draws the text on the screen, clipped to the ROI. */
-	public void draw(Graphics g) {
+	public void draw(GC gc) {
 		if (IJ.debugMode) IJ.log("draw: "+theText[0]+"  "+this.width+","+this.height);
 		if (Interpreter.isBatchMode() && ic!=null && ic.getDisplayList()!=null)
 			return;
 		Color c = getStrokeColor();
 		setStrokeColor(getColor());
-		super.draw(g); // draw the rectangle
+		super.draw(gc); // draw the rectangle
 		setStrokeColor(c);
 		double mag = getMagnification();
 		/*Also calculate aspectRation. 1.0 for the normal image view!*/
@@ -282,27 +285,30 @@ public class TextRoi extends Roi {
 			swidth = fitScreenXD(getXBase()+bw) - sx;
 			sheight = fitScreenYD(getYBase()+bh) - sy;
 		}
-		Rectangle r = null;
 		if (angle!=0.0)
-			drawText(g);
+			drawText(gc);
 		else {
-			r = g.getClipBounds();
-			g.setClip(sx, sy, swidth, sheight);
-			drawText(g);
-			if (r!=null)
-				g.setClip(r.x, r.y, r.width, r.height);
-			else
-				g.setClip(null);
+			org.eclipse.swt.graphics.Rectangle r = gc.isClipped() ? gc.getClipping() : null;
+			GCDraw.setClip(gc, sx, sy, swidth, sheight);
+			drawText(gc);
+			gc.setClipping(r);
 		}
 	}
 	
 	public void drawOverlay(Graphics g) {
-		drawText(g);
+		drawText(GCDraw.gc(g));
+	}
+
+	public void drawOverlay(GC gc) {
+		drawText(gc);
 	}
 
 	void drawText(Graphics g) {
-		g.setColor( strokeColor!=null? strokeColor:ROIColor);
-		Java2.setAntialiasedText(g, getAntiAlias());
+		drawText(GCDraw.gc(g));
+	}
+
+	void drawText(GC gc) {
+		GCDraw.setColor(gc, strokeColor!=null? strokeColor:ROIColor);
 		double mag = getMagnification();
 		/*Also calculate aspectRation. 1.0 for the normal image view!*/
 		float aspectRatioX=1.0f;	
@@ -327,11 +333,10 @@ public class TextRoi extends Roi {
 		Font font = getScaledFont();
 		if (fit && this.font!=null)
 			font = this.font.deriveFont((float)(this.font.getSize()*unstretched));
-		FontMetrics metrics = g.getFontMetrics(font);
+		GCDraw.setFont(gc, font);
+		org.eclipse.swt.graphics.FontMetrics metrics = gc.getFontMetrics();
 		int fontHeight = metrics.getHeight();
 		int descent = metrics.getDescent();
-		g.setFont(font);
-		Graphics2D g2d = (Graphics2D)g;
 		/*Also calculate aspectRation. 1.0 for the normal image view!*/
 		int sx = nonScalable?xi:screenXD(getXBase());
 		int sy = nonScalable?yi:screenYD(getYBase());
@@ -347,38 +352,39 @@ public class TextRoi extends Roi {
 		}
 		AffineTransform at = null;
 		if (angle!=0.0) {
-			at = g2d.getTransform();
+			at = GCDraw.getTransform(gc);
 			double cx=sx, cy=sy;
 			double theta = Math.toRadians(angle);
-			g2d.rotate(-theta, cx, cy);
+			AffineTransform rotated = new AffineTransform(at);
+			rotated.rotate(-theta, cx, cy);
+			GCDraw.setTransform(gc, rotated);
 		}
 		int i = 0;
 		if (fillColor!=null) {
-			Color c = g.getColor();
-			int alpha = fillColor.getAlpha();
- 			g.setColor(fillColor);
-			g.fillRect(sx, sy, sw, sh);
-			g.setColor(c);
+			Color c = strokeColor!=null? strokeColor:ROIColor;
+ 			GCDraw.setColor(gc, fillColor);
+			GCDraw.fillRect(gc, sx, sy, sw, sh);
+			GCDraw.setColor(gc, c);
 		}
 		while (i<MAX_LINES && theText[i]!=null) {
 			switch (justification) {
 				case LEFT:
-					g.drawString(theText[i], sx, sy+fontHeight-descent);
+					GCDraw.drawString(gc, theText[i], sx, sy+fontHeight-descent);
 					break;
 				case CENTER:
-					int tw = metrics.stringWidth(theText[i]);
-					g.drawString(theText[i], sx+(sw-tw)/2, sy+fontHeight-descent);
+					int tw = GCDraw.stringWidth(gc, theText[i]);
+					GCDraw.drawString(gc, theText[i], sx+(sw-tw)/2, sy+fontHeight-descent);
 					break;
 				case RIGHT:
-					tw = metrics.stringWidth(theText[i]);
-					g.drawString(theText[i], sx+sw-tw, sy+fontHeight-descent);
+					tw = GCDraw.stringWidth(gc, theText[i]);
+					GCDraw.drawString(gc, theText[i], sx+sw-tw, sy+fontHeight-descent);
 					break;
 			}
 			i++;
 			sy += fontHeight;
 		}
 		if (at!=null)  // restore transformation matrix used to rotate text
-			g2d.setTransform(at);
+			GCDraw.setTransform(gc, at);
 	}
 
 	/** Returns the name of the default font. Use getCurrentFont().getName()

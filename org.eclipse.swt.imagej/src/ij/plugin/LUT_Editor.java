@@ -13,7 +13,6 @@ import org.eclipse.swt.events.SelectionListener;
 import org.eclipse.swt.graphics.GC;
 import org.eclipse.swt.layout.GridData;
 import org.eclipse.swt.widgets.Display;
-import org.jfree.swt.SWTGraphics2D;
 
 import ij.CompositeImage;
 import ij.IJ;
@@ -27,6 +26,7 @@ import ij.plugin.frame.Recorder;
 import ij.process.ColorProcessor;
 import ij.process.ImageProcessor;
 import ij.process.LUT;
+import ij.swt.GCDraw;
 
 public class LUT_Editor implements PlugIn, SelectionListener {
 	private ImagePlus imp;
@@ -549,13 +549,16 @@ class ColorPanel extends org.eclipse.swt.widgets.Canvas implements org.eclipse.s
 	@Override
 	public void paintControl(PaintEvent e) {
 		GC gc = e.gc;
-		SWTGraphics2D g = new SWTGraphics2D(gc);
-		paint(g);
-		g.dispose();
-		// gc.dispose();
+		/* the stroke of a new Graphics2D */
+		GCDraw.setStroke(gc, new java.awt.BasicStroke());
+		paint(gc);
 	}
 
 	public void paint(Graphics g) {
+		paint(GCDraw.gc(g));
+	}
+
+	public void paint(GC gc) {
 		if (updateLut) {
 			updateLut();
 			updateLut = false;
@@ -564,28 +567,28 @@ class ColorPanel extends org.eclipse.swt.widgets.Canvas implements org.eclipse.s
 		for (int y = 0; y < rows; y++) {
 			for (int x = 0; x < columns; x++) {
 				if (index >= mapSize) {
-					g.setColor(Color.lightGray);
-					g.fillRect(x * entryWidth, y * entryHeight, entryWidth, entryHeight);
+					GCDraw.setColor(gc, Color.lightGray);
+					GCDraw.fillRect(gc, x * entryWidth, y * entryHeight, entryWidth, entryHeight);
 				} else if (((index <= finalC) && (index >= initialC)) || ((index >= finalC) && (index <= initialC))) {
-					g.setColor(c[index].brighter());
-					g.fillRect(x * entryWidth, y * entryHeight, entryWidth, entryHeight);
-					g.setColor(Color.white);
-					g.drawRect((x * entryWidth), (y * entryHeight), entryWidth, entryHeight);
-					g.setColor(Color.black);
-					g.drawLine((x * entryWidth) + entryWidth - 1, (y * entryHeight), (x * entryWidth) + entryWidth - 1,
+					GCDraw.setColor(gc, c[index].brighter());
+					GCDraw.fillRect(gc, x * entryWidth, y * entryHeight, entryWidth, entryHeight);
+					GCDraw.setColor(gc, Color.white);
+					GCDraw.drawRect(gc, (x * entryWidth), (y * entryHeight), entryWidth, entryHeight);
+					GCDraw.setColor(gc, Color.black);
+					gc.drawLine((x * entryWidth) + entryWidth - 1, (y * entryHeight), (x * entryWidth) + entryWidth - 1,
 							(y * entryWidth) + entryHeight);
-					g.drawLine((x * entryWidth), (y * entryHeight) + entryHeight - 1, (x * entryWidth) + entryWidth - 1,
+					gc.drawLine((x * entryWidth), (y * entryHeight) + entryHeight - 1, (x * entryWidth) + entryWidth - 1,
 							(y * entryHeight) + entryHeight - 1);
-					g.setColor(Color.white);
+					GCDraw.setColor(gc, Color.white);
 				} else {
-					g.setColor(c[index]);
-					g.fillRect(x * entryWidth, y * entryHeight, entryWidth, entryHeight);
-					g.setColor(Color.white);
-					g.drawRect((x * entryWidth), (y * entryHeight), entryWidth - 1, entryHeight - 1);
-					g.setColor(Color.black);
-					g.drawLine((x * entryWidth), (y * entryHeight), (x * entryWidth) + entryWidth - 1,
+					GCDraw.setColor(gc, c[index]);
+					GCDraw.fillRect(gc, x * entryWidth, y * entryHeight, entryWidth, entryHeight);
+					GCDraw.setColor(gc, Color.white);
+					GCDraw.drawRect(gc, (x * entryWidth), (y * entryHeight), entryWidth - 1, entryHeight - 1);
+					GCDraw.setColor(gc, Color.black);
+					gc.drawLine((x * entryWidth), (y * entryHeight), (x * entryWidth) + entryWidth - 1,
 							(y * entryWidth));
-					g.drawLine((x * entryWidth), (y * entryHeight), (x * entryWidth),
+					gc.drawLine((x * entryWidth), (y * entryHeight), (x * entryWidth),
 							(y * entryHeight) + entryHeight - 1);
 				}
 				index++;

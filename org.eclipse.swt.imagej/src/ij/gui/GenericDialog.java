@@ -2363,7 +2363,7 @@ public class GenericDialog implements WindowSwt, org.eclipse.swt.events.ModifyLi
 	}
 
 	/**
-	 * Returns a reference to the Label or MultiLineLabel created by the last
+	 * Returns a reference to the Label created by the last
 	 * addMessage() call. Otherwise returns null.
 	 */
 	public Label getMessage() {

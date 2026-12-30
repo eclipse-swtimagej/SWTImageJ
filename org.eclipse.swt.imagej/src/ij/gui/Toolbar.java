@@ -4,10 +4,7 @@ import java.awt.BasicStroke;
 import java.awt.Color;
 import java.awt.Dimension;
 import java.awt.Font;
-import java.awt.Graphics;
-import java.awt.Graphics2D;
 import java.awt.Polygon;
-import java.awt.RenderingHints;
 import java.awt.event.KeyEvent;
 import java.awt.image.BufferedImage;
 import java.io.File;
@@ -29,7 +26,6 @@ import org.eclipse.swt.widgets.Composite;
 import org.eclipse.swt.widgets.Display;
 import org.eclipse.swt.widgets.MenuItem;
 import org.eclipse.swt.widgets.Shell;
-import org.jfree.swt.SWTGraphics2D;
 
 import ij.IJ;
 import ij.IJEventListener;
@@ -44,6 +40,7 @@ import ij.plugin.frame.Editor;
 import ij.plugin.frame.Recorder;
 import ij.plugin.tool.MacroToolRunner;
 import ij.plugin.tool.PlugInTool;
+import ij.swt.GCDraw;
 
 /** The ImageJ toolbar. */
 public class Toolbar extends org.eclipse.swt.widgets.Canvas implements PaintListener,
@@ -97,7 +94,7 @@ public class Toolbar extends org.eclipse.swt.widgets.Canvas implements PaintList
 	private int x, y;
 	private int xOffset, yOffset;
 	private long mouseDownTime;
-	private Graphics g;
+	private GC gc;
 	private static Toolbar instance;
 	private int mpPrevious = RECTANGLE;
 	private String[] names = new String[MAX_TOOLS];
@@ -534,21 +531,17 @@ public class Toolbar extends org.eclipse.swt.widgets.Canvas implements PaintList
 		return instance;
 	}
 
-	private void drawButtons(Graphics g) {
+	private void drawButtons(GC gc) {
 
-		if (g == null)
+		if (gc == null)
 			return;
-		Graphics2D g2d = (Graphics2D) g;
-		g2d.setRenderingHint(RenderingHints.KEY_ANTIALIASING, RenderingHints.VALUE_ANTIALIAS_ON);
-		g2d.setRenderingHint(RenderingHints.KEY_TEXT_ANTIALIASING, RenderingHints.VALUE_TEXT_ANTIALIAS_ON);
-		setStrokeWidth(g2d);
+		setStrokeWidth(gc);
 		grouped = false;
-		if (buttonPainter != null && !legacyMode && g instanceof org.jfree.swt.SWTGraphics2D sg) {
-			GC gc = sg.getGC();
+		if (buttonPainter != null && !legacyMode) {
 			int last = getNumTools() - 1;
 			try {
-				g.setColor(gray);
-				g.fillRect(0, 0, getSize().x, buttonHeight + 1);
+				GCDraw.setColor(gc, gray);
+				GCDraw.fillRect(gc, 0, 0, getSize().x, buttonHeight + 1);
 				/* One background for the built-in and the macro tools (with the gap between them) */
 				int x0 = buttonX(RECTANGLE);
 				grouped = buttonPainter.paintGroup(gc, x0, 1, buttonX(last) + buttonWidth - x0, buttonHeight - 1, darkTheme);
@@ -558,7 +551,7 @@ public class Toolbar extends org.eclipse.swt.widgets.Canvas implements PaintList
 		}
 		painting = true;
 		try {
-			drawAllButtons(g);
+			drawAllButtons(gc);
 		} finally {
 			painting = false;
 		}
@@ -576,44 +569,44 @@ public class Toolbar extends org.eclipse.swt.widgets.Canvas implements PaintList
 		return x;
 	}
 
-	private void drawAllButtons(Graphics g) {
+	private void drawAllButtons(GC gc) {
 
 		for (int i = 0; i < LINE; i++)
-			drawButton(g, i);
-		drawButton(g, lineType);
+			drawButton(gc, i);
+		drawButton(gc, lineType);
 		for (int i = POINT; i < getNumTools(); i++)
-			drawButton(g, i);
+			drawButton(gc, i);
 	}
 
-	private void setStrokeWidth(Graphics2D g2d) {
+	private void setStrokeWidth(GC gc) {
 
 		if (scale == 1) {
 			if (dscale > 1.0)
-				g2d.setStroke(new BasicStroke(IJ.isMacOSX() ? 1.4f : 1.25f));
+				GCDraw.setStroke(gc, new BasicStroke(IJ.isMacOSX() ? 1.4f : 1.25f));
 		} else
-			g2d.setStroke(new BasicStroke(scale));
+			GCDraw.setStroke(gc, new BasicStroke(scale));
 	}
 
-	private void fill3DRect(Graphics g, int x, int y, int width, int height, boolean raised) {
+	private void fill3DRect(GC gc, int x, int y, int width, int height, boolean raised) {
 
-		if (null == g)
+		if (null == gc)
 			return;
 		if (raised)
-			g.setColor(gray);
+			GCDraw.setColor(gc, gray);
 		else
-			g.setColor(darker);
-		g.fillRect(x + 1, y + 1, width - 2, height - 2);
-		g.setColor(raised ? brighter : evenDarker);
-		g.drawLine(x, y, x, y + height - 1);
-		g.drawLine(x + 1, y, x + width - 2, y);
-		g.setColor(raised ? evenDarker : brighter);
-		g.drawLine(x + 1, y + height - 1, x + width - 1, y + height - 1);
-		g.drawLine(x + width - 1, y, x + width - 1, y + height - 2);
+			GCDraw.setColor(gc, darker);
+		GCDraw.fillRect(gc, x + 1, y + 1, width - 2, height - 2);
+		GCDraw.setColor(gc, raised ? brighter : evenDarker);
+		gc.drawLine(x, y, x, y + height - 1);
+		gc.drawLine(x + 1, y, x + width - 2, y);
+		GCDraw.setColor(gc, raised ? evenDarker : brighter);
+		gc.drawLine(x + 1, y + height - 1, x + width - 1, y + height - 1);
+		gc.drawLine(x + width - 1, y, x + width - 1, y + height - 2);
 	}
 
-	private void drawButton(Graphics g, int tool) {
+	private void drawButton(GC gc, int tool) {
 
-		if (g == null)
+		if (gc == null)
 			return;
 		if (legacyMode) {
 			if (tool == UNUSED)
@@ -648,37 +641,37 @@ public class Toolbar extends org.eclipse.swt.widgets.Canvas implements PaintList
 			return;
 		}
 		if (tool != UNUSED) {
-			if (grouped && g instanceof org.jfree.swt.SWTGraphics2D sg) {
+			if (grouped) {
 				try {
-					buttonPainter.paint(sg.getGC(), x, 1, buttonWidth, buttonHeight - 1, tool, down[tool], darkTheme, outline);
+					buttonPainter.paint(gc, x, 1, buttonWidth, buttonHeight - 1, tool, down[tool], darkTheme, outline);
 				} catch (RuntimeException e) {
 					/* The group background only */
 				}
-			} else if (buttonPainter != null && g instanceof org.jfree.swt.SWTGraphics2D sg) {
-				g.setColor(gray);
-				g.fillRect(x, 0, buttonWidth, buttonHeight);
+			} else if (buttonPainter != null) {
+				GCDraw.setColor(gc, gray);
+				GCDraw.fillRect(gc, x, 0, buttonWidth, buttonHeight);
 				try {
-					buttonPainter.paint(sg.getGC(), x, 1, buttonWidth, buttonHeight - 1, tool, down[tool], darkTheme, outline);
+					buttonPainter.paint(gc, x, 1, buttonWidth, buttonHeight - 1, tool, down[tool], darkTheme, outline);
 				} catch (RuntimeException e) {
-					fill3DRect(g, x, 1, buttonWidth, buttonHeight - 1, !down[tool]);
+					fill3DRect(gc, x, 1, buttonWidth, buttonHeight - 1, !down[tool]);
 				}
 			} else
-				fill3DRect(g, x, 1, buttonWidth, buttonHeight - 1, !down[tool]);
+				fill3DRect(gc, x, 1, buttonWidth, buttonHeight - 1, !down[tool]);
 		}
 		Color defaultColor = toolColor;
 		toolColor = outline;
 		try {
-			drawTool(g, tool, colors != null && colors.length > 1 ? colors[1] : null);
+			drawTool(gc, tool, colors != null && colors.length > 1 ? colors[1] : null);
 		} finally {
 			toolColor = defaultColor;
 		}
 	}
 
 	/* The icon of a tool (in the outline color, the shape filled if a fill color is given) */
-	private void drawTool(Graphics g, int tool, Color fill) {
+	private void drawTool(GC gc, int tool, Color fill) {
 
 		int index = toolIndex(tool);
-		g.setColor(toolColor);
+		GCDraw.setColor(gc, toolColor);
 		int x = index * buttonWidth + offset;
 		if (tool >= CUSTOM1)
 			x -= buttonWidth - gapSize;
@@ -695,13 +688,13 @@ public class Toolbar extends org.eclipse.swt.widgets.Canvas implements PaintList
 			x++;
 			y++;
 		}
-		this.g = g;
+		this.gc = gc;
 		if (fill != null) {
 			fillTool(tool, x, y, fill);
-			g.setColor(toolColor);
+			GCDraw.setColor(gc, toolColor);
 		}
 		if (tool >= CUSTOM1 && tool <= getNumTools() && icons[tool] != null) {
-			drawIcon(g, tool, x + 1 * scale, y + 1 * scale);
+			drawIcon(gc, tool, x + 1 * scale, y + 1 * scale);
 			return;
 		}
 		switch (tool) {
@@ -709,11 +702,11 @@ public class Toolbar extends org.eclipse.swt.widgets.Canvas implements PaintList
 			xOffset = x;
 			yOffset = y;
 			if (rectType == ROUNDED_RECT_ROI)
-				g.drawRoundRect(x - 1 * scale, y + 1 * scale, 17 * scale, 13 * scale, 8 * scale, 8 * scale);
+				GCDraw.drawRoundRect(gc, x - 1 * scale, y + 1 * scale, 17 * scale, 13 * scale, 8 * scale, 8 * scale);
 			else if (rectType == ROTATED_RECT_ROI)
 				polyline(0, 10, 7, 0, 15, 6, 8, 16, 0, 10);
 			else
-				g.drawRect(x - 1 * scale, y + 1 * scale, 17 * scale, 13 * scale);
+				GCDraw.drawRect(gc, x - 1 * scale, y + 1 * scale, 17 * scale, 13 * scale);
 			drawTriangle(16, 16);
 			return;
 		case OVAL:
@@ -729,7 +722,7 @@ public class Toolbar extends org.eclipse.swt.widgets.Canvas implements PaintList
 				polyline(11, 0, 13, 0, 14, 1, 15, 1, 16, 2, 17, 3, 17, 7, 12, 12, 11, 12, 10, 13, 8, 13, 7, 14, 4, 14,
 						3, 13, 2, 13, 1, 12, 1, 11, 0, 10, 0, 9, 1, 8, 1, 7, 6, 2, 7, 2, 8, 1, 10, 1, 11, 0);
 			} else
-				g.drawOval(x, y + 1 * scale, 17 * scale, 13 * scale);
+				GCDraw.drawOval(gc, x, y + 1 * scale, 17 * scale, 13 * scale);
 			drawTriangle(16, 16);
 			return;
 		case POLYGON:
@@ -802,7 +795,7 @@ public class Toolbar extends org.eclipse.swt.widgets.Canvas implements PaintList
 				d(8, 15);
 				m(8, 8);
 				d(8, 8);
-				g.setColor(Roi.getColor());
+				GCDraw.setColor(gc, Roi.getColor());
 				m(7, 7);
 				d(9, 7);
 				m(7, 8);
@@ -827,7 +820,7 @@ public class Toolbar extends org.eclipse.swt.widgets.Canvas implements PaintList
 			dot(0, 4);
 			m(3, 3);
 			d(15, 15);
-			g.setColor(Roi.getColor());
+			GCDraw.setColor(gc, Roi.getColor());
 			m(1, 2);
 			d(3, 2);
 			m(2, 1);
@@ -849,7 +842,7 @@ public class Toolbar extends org.eclipse.swt.widgets.Canvas implements PaintList
 		case MAGNIFIER:
 			xOffset = x;
 			yOffset = y;
-			g.drawOval(x + 3, y, 13 * scale, 13 * scale);
+			GCDraw.drawOval(gc, x + 3, y, 13 * scale, 13 * scale);
 			m(5, 12);
 			d(-1, 18);
 			drawTriangle(15, 17);
@@ -862,15 +855,15 @@ public class Toolbar extends org.eclipse.swt.widgets.Canvas implements PaintList
 			return;
 		case DROPPER:
 			// draw foreground/background rectangles
-			g.setColor(backgroundColor);
-			g.fillRect(x + 2 * scale, y + 3 * scale, 15 * scale, 16 * scale);
-			g.drawRect(x, y + 2 * scale, 13 * scale, 13 * scale);
-			g.setColor(foregroundColor);
-			g.fillRect(x, y + 2 * scale, 13 * scale, 13 * scale);
+			GCDraw.setColor(gc, backgroundColor);
+			GCDraw.fillRect(gc, x + 2 * scale, y + 3 * scale, 15 * scale, 16 * scale);
+			GCDraw.drawRect(gc, x, y + 2 * scale, 13 * scale, 13 * scale);
+			GCDraw.setColor(gc, foregroundColor);
+			GCDraw.fillRect(gc, x, y + 2 * scale, 13 * scale, 13 * scale);
 			// draw dropper icon
 			xOffset = x + 3;
 			yOffset = y - 4;
-			g.setColor(toolColor);
+			GCDraw.setColor(gc, toolColor);
 			m(12, 2);
 			d(14, 2);
 			m(11, 3);
@@ -883,7 +876,7 @@ public class Toolbar extends org.eclipse.swt.widgets.Canvas implements PaintList
 			d(14, 6);
 			polyline(10, 7, 12, 7, 12, 9);
 			polyline(9, 6, 2, 13, 2, 15, 4, 15, 11, 8);
-			g.setColor(gray);
+			GCDraw.setColor(gc, gray);
 			polygon(9, 6, 2, 13, 2, 15, 4, 15, 11, 8);
 			drawTriangle(12, 21);
 			return;
@@ -908,17 +901,17 @@ public class Toolbar extends org.eclipse.swt.widgets.Canvas implements PaintList
 	/* Fills the shape of a tool (drawn below the outline) */
 	private void fillTool(int tool, int x, int y, Color fill) {
 
-		g.setColor(fill);
+		GCDraw.setColor(gc, fill);
 		switch (tool) {
 		case RECTANGLE:
 			xOffset = x;
 			yOffset = y;
 			if (rectType == ROUNDED_RECT_ROI)
-				g.fillRoundRect(x - 1 * scale, y + 1 * scale, 17 * scale, 13 * scale, 8 * scale, 8 * scale);
+				GCDraw.fillRoundRect(gc, x - 1 * scale, y + 1 * scale, 17 * scale, 13 * scale, 8 * scale, 8 * scale);
 			else if (rectType == ROTATED_RECT_ROI)
 				polygon(0, 10, 7, 0, 15, 6, 8, 16, 0, 10);
 			else
-				g.fillRect(x - 1 * scale, y + 1 * scale, 17 * scale, 13 * scale);
+				GCDraw.fillRect(gc, x - 1 * scale, y + 1 * scale, 17 * scale, 13 * scale);
 			break;
 		case OVAL:
 			xOffset = x;
@@ -933,7 +926,7 @@ public class Toolbar extends org.eclipse.swt.widgets.Canvas implements PaintList
 				polygon(11, 0, 13, 0, 14, 1, 15, 1, 16, 2, 17, 3, 17, 7, 12, 12, 11, 12, 10, 13, 8, 13, 7, 14, 4, 14, 3, 13,
 						2, 13, 1, 12, 1, 11, 0, 10, 0, 9, 1, 8, 1, 7, 6, 2, 7, 2, 8, 1, 10, 1, 11, 0);
 			} else
-				g.fillOval(x, y + 1 * scale, 17 * scale, 13 * scale);
+				GCDraw.fillOval(gc, x, y + 1 * scale, 17 * scale, 13 * scale);
 			break;
 		case POLYGON:
 			xOffset = x + 1;
@@ -947,7 +940,7 @@ public class Toolbar extends org.eclipse.swt.widgets.Canvas implements PaintList
 					2, 2, 0);
 			break;
 		case MAGNIFIER:
-			g.fillOval(x + 3, y, 13 * scale, 13 * scale);
+			GCDraw.fillOval(gc, x + 3, y, 13 * scale, 13 * scale);
 			break;
 		default:
 			break;
@@ -956,7 +949,7 @@ public class Toolbar extends org.eclipse.swt.widgets.Canvas implements PaintList
 
 	void drawTriangle(int x, int y) {
 
-		g.setColor(triangleColor);
+		GCDraw.setColor(gc, triangleColor);
 		xOffset += x * scale;
 		yOffset += y * scale;
 		m(0, 0);
@@ -969,17 +962,17 @@ public class Toolbar extends org.eclipse.swt.widgets.Canvas implements PaintList
 
 	void drawDot(int x, int y) {
 
-		g.fillRect(xOffset + x * scale, yOffset + y * scale, 2 * scale, 2 * scale);
+		GCDraw.fillRect(gc, xOffset + x * scale, yOffset + y * scale, 2 * scale, 2 * scale);
 	}
 
 	void drawPoint(int x, int y) {
 
-		g.setColor(toolColor);
+		GCDraw.setColor(gc, toolColor);
 		m(x - 3, y);
 		d(x + 3, y);
 		m(x, y - 3);
 		d(x, y + 3);
-		g.setColor(Roi.getColor());
+		GCDraw.setColor(gc, Roi.getColor());
 		dot(x, y);
 		dot(x - 1, y - 1);
 	}
@@ -1005,9 +998,9 @@ public class Toolbar extends org.eclipse.swt.widgets.Canvas implements PaintList
 		return result;
 	}
 
-	void drawIcon(Graphics g, int tool, int x, int y) {
+	void drawIcon(GC gc, int tool, int x, int y) {
 
-		if (null == g)
+		if (null == gc)
 			return;
 		icon = icons[tool];
 		if (icon == null)
@@ -1019,10 +1012,10 @@ public class Toolbar extends org.eclipse.swt.widgets.Canvas implements PaintList
 			try {
 				BufferedImage bi = ImageIO.read(new File(path));
 				if (scale == 1)
-					g.drawImage(bi, x - 5, y - 5, null);
+					GCDraw.drawImage(gc, bi, x - 5, y - 5, x - 5 + bi.getWidth(), y - 5 + bi.getHeight(), 0, 0, bi.getWidth(), bi.getHeight());
 				else {
 					int size = Math.max(bi.getWidth(), bi.getHeight());
-					g.drawImage(bi, x - 5 * scale, y - 5 * scale, size * scale, size * scale, null);
+					GCDraw.drawImage(gc, bi, x - 5 * scale, y - 5 * scale, x - 5 * scale + size * scale, y - 5 * scale + size * scale, 0, 0, bi.getWidth(), bi.getHeight());
 				}
 			} catch (Exception e) {
 				IJ.error("Toolbar", "Error reading tool icon:\n" + path);
@@ -1042,17 +1035,17 @@ public class Toolbar extends org.eclipse.swt.widgets.Canvas implements PaintList
 					y -= v();
 					break; // adjust base negatively
 				case 'R':
-					g.drawRect(x + v(), y + v(), v(), v());
+					GCDraw.drawRect(gc, x + v(), y + v(), v(), v());
 					break; // rectangle
 				case 'F':
-					g.fillRect(x + v(), y + v(), v(), v());
+					GCDraw.fillRect(gc, x + v(), y + v(), v(), v());
 					break; // filled rectangle
 				case 'O':
-					g.drawOval(x + v(), y + v(), v(), v());
+					GCDraw.drawOval(gc, x + v(), y + v(), v(), v());
 					break; // oval
 				case 'V':
 				case 'o':
-					g.fillOval(x + v(), y + v(), v(), v());
+					GCDraw.fillOval(gc, x + v(), y + v(), v(), v());
 					break; // filled oval
 				case 'C': // set color
 					int saveScale = scale;
@@ -1068,14 +1061,14 @@ public class Toolbar extends org.eclipse.swt.widgets.Canvas implements PaintList
 					Color color = v1 == 1 && v2 == 2 && v3 == 3 ? foregroundColor : new Color(red, green, blue);
 					if (darkTheme && color != foregroundColor)
 						color = onDark(color);
-					g.setColor(color);
+					GCDraw.setColor(gc, color);
 					scale = saveScale;
 					break;
 				case 'L':
-					g.drawLine(x + v(), y + v(), x + v(), y + v());
+					gc.drawLine(x + v(), y + v(), x + v(), y + v());
 					break; // line
 				case 'D':
-					g.fillRect(x + v(), y + v(), scale, scale);
+					GCDraw.fillRect(gc, x + v(), y + v(), scale, scale);
 					break; // dot
 				case 'P': // polyline
 					Polygon p = new Polygon();
@@ -1089,7 +1082,7 @@ public class Toolbar extends org.eclipse.swt.widgets.Canvas implements PaintList
 							break;
 						p.addPoint(x + x2, y + y2);
 					}
-					g.drawPolyline(p.xpoints, p.ypoints, p.npoints);
+					GCDraw.drawPolyline(gc, p.xpoints, p.ypoints, p.npoints);
 					break;
 				case 'G':
 				case 'H':// polygon or filled polygon
@@ -1103,9 +1096,9 @@ public class Toolbar extends org.eclipse.swt.widgets.Canvas implements PaintList
 						p.addPoint(x + x2, y + y2);
 					}
 					if (command == 'G')
-						g.drawPolygon(p.xpoints, p.ypoints, p.npoints);
+						GCDraw.drawPolygon(gc, p.xpoints, p.ypoints, p.npoints);
 					else
-						g.fillPolygon(p.xpoints, p.ypoints, p.npoints);
+						GCDraw.fillPolygon(gc, p.xpoints, p.ypoints, p.npoints);
 					break;
 				case 'T': // text (one character)
 					x2 = x + v() - 2;
@@ -1113,8 +1106,8 @@ public class Toolbar extends org.eclipse.swt.widgets.Canvas implements PaintList
 					int size = v() * 10 + v() + 1;
 					char[] c = new char[1];
 					c[0] = pc < icon.length() ? icon.charAt(pc++) : 'e';
-					g.setFont(new Font("SansSerif", Font.PLAIN, size));
-					g.drawString(new String(c), x2, y2);
+					GCDraw.setFont(gc, new Font("SansSerif", Font.PLAIN, size));
+					GCDraw.drawString(gc, new String(c), x2, y2);
 					break;
 				default:
 					break;
@@ -1288,14 +1281,14 @@ public class Toolbar extends org.eclipse.swt.widgets.Canvas implements PaintList
 		y *= scale;
 		x += xOffset;
 		y += yOffset;
-		g.drawLine(this.x, this.y, x, y);
+		gc.drawLine(this.x, this.y, x, y);
 		this.x = x;
 		this.y = y;
 	}
 
 	private void dot(int x, int y) {
 
-		g.fillRect(xOffset + x * scale, yOffset + y * scale, 1 * scale, 1 * scale);
+		GCDraw.fillRect(gc, xOffset + x * scale, yOffset + y * scale, 1 * scale, 1 * scale);
 	}
 
 	private void polyline(int... values) {
@@ -1304,7 +1297,7 @@ public class Toolbar extends org.eclipse.swt.widgets.Canvas implements PaintList
 		int n = values.length / 2;
 		for (int i = 0; i < n; i++)
 			p.addPoint(values[i * 2] * scale + xOffset, values[i * 2 + 1] * scale + yOffset);
-		g.drawPolyline(p.xpoints, p.ypoints, p.npoints);
+		GCDraw.drawPolyline(gc, p.xpoints, p.ypoints, p.npoints);
 	}
 
 	private void polygon(int... values) {
@@ -1313,7 +1306,7 @@ public class Toolbar extends org.eclipse.swt.widgets.Canvas implements PaintList
 		int n = values.length / 2;
 		for (int i = 0; i < n; i++)
 			p.addPoint(values[i * 2] * scale + xOffset, values[i * 2 + 1] * scale + yOffset);
-		g.fillPolygon(p.xpoints, p.ypoints, p.npoints);
+		GCDraw.fillPolygon(gc, p.xpoints, p.ypoints, p.npoints);
 	}
 
 	private void resetButtons() {
@@ -1339,9 +1332,9 @@ public class Toolbar extends org.eclipse.swt.widgets.Canvas implements PaintList
 		/* Also after the icons were set again (e.g., by a toolset) */
 		icons[getNumTools() - 1] = (darkTheme ? "Cbbb" : "C900") + "T0d18>T6d18>"; // ">>"
 		GC gc = e.gc;
-		SWTGraphics2D g = new SWTGraphics2D(gc);
-		drawButtons(g);
-		g.dispose();
+		/* the stroke of a new Graphics2D */
+		GCDraw.setStroke(gc, new BasicStroke());
+		drawButtons(gc);
 
 	}
 
@@ -1551,21 +1544,13 @@ public class Toolbar extends org.eclipse.swt.widgets.Canvas implements PaintList
 		previousTool = current;
 		current = tool;
 		GC gc = new GC(parent);
-		SWTGraphics2D g = new SWTGraphics2D(gc);
-		// Graphics g = this.getGraphics();
-		if (g == null)
-			return;
+		GCDraw.setStroke(gc, new BasicStroke());
 		down[current] = true;
 		if (current != previousTool)
 			down[previousTool] = false;
-		Graphics2D g2d = (Graphics2D) g;
-		g2d.setRenderingHint(RenderingHints.KEY_ANTIALIASING, RenderingHints.VALUE_ANTIALIAS_ON);
-		setStrokeWidth(g2d);
-		drawButton(g, previousTool);
-		drawButton(g, current);
-		if (null == g)
-			return;
-		g.dispose();
+		setStrokeWidth(gc);
+		drawButton(gc, previousTool);
+		drawButton(gc, current);
 		showMessage(current);
 		if (IJ.recording()) {
 			String name = getName(current);
@@ -1585,7 +1570,6 @@ public class Toolbar extends org.eclipse.swt.widgets.Canvas implements PaintList
 			;
 			repaint();
 		}
-		g.dispose();
 		gc.dispose();
 	}
 
@@ -1614,9 +1598,8 @@ public class Toolbar extends org.eclipse.swt.widgets.Canvas implements PaintList
 		if (c != null) {
 			foregroundColor = c;
 			GC gc = new GC(parent);
-			SWTGraphics2D g = new SWTGraphics2D(gc);
-			drawButton(g, DROPPER);
-			g.dispose();
+			GCDraw.setStroke(gc, new BasicStroke());
+			drawButton(gc, DROPPER);
 			gc.dispose();
 		}
 	}
@@ -1799,19 +1782,12 @@ public class Toolbar extends org.eclipse.swt.widgets.Canvas implements PaintList
 			Toolbar tb = getInstance();
 			if (tb != null) {
 				GC gc = new GC(tb.parent);
-				SWTGraphics2D g = new SWTGraphics2D(gc);
-				// Graphics g = tb.getGraphics();
 				if (IJ.debugMode)
-					IJ.log("Toolbar.repaintTool: " + tool + " " + g);
-				if (g == null)
-					return;
+					IJ.log("Toolbar.repaintTool: " + tool + " " + gc);
+				GCDraw.setStroke(gc, new BasicStroke());
 				if (dscale > 1.0)
-					tb.setStrokeWidth((Graphics2D) g);
-				((Graphics2D) g).setRenderingHint(RenderingHints.KEY_ANTIALIASING, RenderingHints.VALUE_ANTIALIAS_ON);
-				tb.drawButton(g, tool);
-				if (g != null)
-					g.dispose();
-				g.dispose();
+					tb.setStrokeWidth(gc);
+				tb.drawButton(gc, tool);
 				gc.dispose();
 				tb.redraw();
 			}
@@ -2260,17 +2236,8 @@ public class Toolbar extends org.eclipse.swt.widgets.Canvas implements PaintList
 
 		down[tool] = drawDown;
 		GC gc = new GC(parent);
-		SWTGraphics2D g = new SWTGraphics2D(gc);
-		// Graphics g = this.getGraphics();
-		if (g == null)
-			return;
-		if (!drawDown) {
-			Graphics2D g2d = (Graphics2D) g;
-			g2d.setRenderingHint(RenderingHints.KEY_ANTIALIASING, RenderingHints.VALUE_ANTIALIAS_ON);
-		}
-		drawButton(g, tool);
-		if (null != g)
-			g.dispose();
+		GCDraw.setStroke(gc, new BasicStroke());
+		drawButton(gc, tool);
 		gc.dispose();
 	}
 
@@ -3072,11 +3039,21 @@ public class Toolbar extends org.eclipse.swt.widgets.Canvas implements PaintList
 		}
 		if (tool > 0) {
 			instance.icons[tool] = icon;
-			GC gc = new GC(instance.parent);
-			SWTGraphics2D g = new SWTGraphics2D(gc);
-			// Graphics2D g = (Graphics2D) instance.getGraphics();
-			instance.setStrokeWidth(g);
-			instance.drawButton(g, tool);
+			/* Changed for SWT: drawn on the user interface thread (called from macros), GC disposed */
+			Toolbar tb = instance;
+			int t = tool;
+			Display.getDefault().syncExec(() -> {
+				if (tb.parent == null || tb.parent.isDisposed())
+					return;
+				GC gc = new GC(tb.parent);
+				try {
+					GCDraw.setStroke(gc, new BasicStroke());
+					tb.setStrokeWidth(gc);
+					tb.drawButton(gc, t);
+				} finally {
+					gc.dispose();
+				}
+			});
 		}
 	}
 

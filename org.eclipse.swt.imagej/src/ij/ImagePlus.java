@@ -23,7 +23,7 @@ import java.util.Vector;
 import org.eclipse.swt.graphics.ImageData;
 import org.eclipse.swt.graphics.PaletteData;
 import org.eclipse.swt.widgets.Display;
-import org.jfree.swt.SWTUtils;
+import ij.swt.SWTConvert;
 
 import ij.gui.Arrow;
 import ij.gui.EllipseRoi;
@@ -75,6 +75,7 @@ import ij.process.ImageConverter;
 import ij.process.ImageProcessor;
 import ij.process.ImageStatistics;
 import ij.process.LUT;
+import ij.process.OffscreenDrawing;
 import ij.process.ShortProcessor;
 import ij.util.DicomTools;
 import ij.util.Tools;
@@ -1001,7 +1002,7 @@ public class ImagePlus implements ImageObserver, Measurements, Cloneable {
 		 * if(data.depth==8) { } } Direct palette else { }
 		 */
 		/* Changed to convert SWT to a typed BufferedImage by default! */
-		BufferedImage image = SWTUtils.convertToAWT(data, BufferedImage.TYPE_INT_RGB);
+		BufferedImage image = SWTConvert.convertToAWT(data, BufferedImage.TYPE_INT_RGB);
 		if(image instanceof BufferedImage) {
 			BufferedImage bi = (BufferedImage)image;
 			int nBands = bi.getSampleModel().getNumBands();
@@ -1084,7 +1085,7 @@ public class ImagePlus implements ImageObserver, Measurements, Cloneable {
 		// provide)
 		FloatProcessor fp = new FloatProcessor(w, h);
 		float[] pixels = (float[])fp.getPixels();
-		BufferedImage im = SWTUtils.convertToAWT(data);
+		BufferedImage im = SWTConvert.convertToAWT(data);
 		im.getRaster().getSamples(0, 0, w, h, band, pixels);
 		// int[] pixels = (byte[]) data.data;
 		// img.getRaster().getSamples(0, 0, w, h, band, pixels);
@@ -4491,19 +4492,13 @@ public class ImagePlus implements ImageObserver, Measurements, Cloneable {
 					ic2.setShowAllList(ic.getShowAllList());
 				/*
 				 * As in ImageJ the overlay and the selection are drawn on the current pixels
-				 * of the image. Not with an SWT image: on a HiDPI display it has a higher
-				 * resolution (the pixels would be smoothed) and the displayed SWT image is not
-				 * current until the next repaint.
+				 * of the image, here with an SWT GC: one pixel of the GC is one pixel of the
+				 * image, also on a HiDPI display (see OffscreenDrawing).
 				 */
-				java.awt.image.BufferedImage bi = new java.awt.image.BufferedImage(width, height, java.awt.image.BufferedImage.TYPE_INT_ARGB);
-				java.awt.Graphics2D g = bi.createGraphics();
-				g.setRenderingHint(java.awt.RenderingHints.KEY_ANTIALIASING, antialiasRendering ? java.awt.RenderingHints.VALUE_ANTIALIAS_ON : java.awt.RenderingHints.VALUE_ANTIALIAS_OFF);
 				ImageProcessor ip2 = isComposite() ? getSwtColorProcessor() : ip != null ? ip : getProcessor();
-				g.drawImage(ip2.createImage(), 0, 0, null);
-				ic2.paint(g);
-				g.dispose();
+				int[] rgb = OffscreenDrawing.drawImageCoordinates(ip2.createSwtImageData(), antialiasRendering, gc -> ic2.paintOverlays(gc));
 				imp2.flatteningCanvas = null;
-				imp3 = new ImagePlus("Flat_" + getTitle(), new ColorProcessor(bi));
+				imp3 = new ImagePlus("Flat_" + getTitle(), new ColorProcessor(width, height, rgb));
 				imp3.copyScale(ImagePlus.this);
 				imp3.setProperty("Info", getProperty("Info"));
 				imp3.setProperties(getPropertiesAsArray());

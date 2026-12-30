@@ -71,6 +71,15 @@ public class WindowManager {
 		Menus.updateMenus();
 		if(IJ.recording() && !IJ.isMacro())
 			Recorder.record("selectImage", win.getImagePlus().getTitle());
+		/*
+		 * Changed for SWT: the Image>Adjust dialogs show the new image (as windows and
+		 * in a view of an embedding application, whose hidden window is never activated)
+		 */
+		org.eclipse.swt.widgets.Display.getDefault().asyncExec(() -> {
+			ij.plugin.frame.ContrastAdjuster.imageActivated();
+			ij.plugin.frame.ThresholdAdjuster.imageActivated();
+			ij.plugin.frame.ColorThresholder.imageActivated();
+		});
 	}
 
 	/** Returns the active ImageWindow. */

@@ -353,7 +353,8 @@ public class HistogramWindow extends ImageWindow
 		// data.addActionListener(this);
 		// bottomPanel.add(data);
 		if (!stackHistogram) {
-			live = new org.eclipse.swt.widgets.Button(buttons, SWT.NONE);
+			/* Changed for SWT: a toggle button, pressed in live mode (visible in light and dark themes) */
+			live = new org.eclipse.swt.widgets.Button(buttons, SWT.TOGGLE);
 			live.setLayoutData(new GridData(SWT.FILL, SWT.CENTER, false, false, 1, 1));
 			live.setText("Live");
 			// more.addActionListener(this);
@@ -1070,6 +1071,7 @@ public class HistogramWindow extends ImageWindow
 			removeListeners();
 		else
 			enableLiveMode();
+		showLiveState();
 	}
 
 	private void changeChannel() {
@@ -1097,9 +1099,29 @@ public class HistogramWindow extends ImageWindow
 		}
 	}
 
+	/* The live mode (the listeners are registered, see createListeners()) */
+	private volatile boolean liveActive;
+
 	private boolean liveMode() {
 
-		return live != null && live.getForeground().equals(Display.getDefault().getSystemColor(SWT.COLOR_RED));
+		return live != null && liveActive;
+	}
+
+	/* The pressed state of the Live button shows the live mode (also if starting failed) */
+	private void showLiveState() {
+
+		org.eclipse.swt.widgets.Button button = live;
+		if (button == null)
+			return;
+		Runnable update = () -> {
+			if (!button.isDisposed())
+				button.setSelection(liveActive);
+		};
+		Display display = Display.getDefault();
+		if (display.getThread() == Thread.currentThread())
+			update.run();
+		else
+			display.syncExec(update);
 	}
 
 	private void enableLiveMode() {
@@ -1189,26 +1211,16 @@ public class HistogramWindow extends ImageWindow
 		ImagePlus.addImageListener(this);
 		Roi.addRoiListener(this);
 		if (live != null) {
-			// org.eclipse.swt.graphics.Font liveFont = live.getFont();
-			// FontData[] fontData = liveFont.getFontData();
-			// live.setFont(new
-			// org.eclipse.swt.graphics.Font(liveFont.getDevice(),fontData));
-			live.setForeground(IJ.getInstance().getDisplay().getSystemColor(SWT.COLOR_RED));
+			liveActive = true;
+			showLiveState();
 		}
 	}
 
 	private void removeListeners() {
 
-		/*
-		 * The button color is the live state (see liveMode()): reset it, else the next
-		 * press stops again instead of starting.
-		 */
-		org.eclipse.swt.widgets.Button button = live;
-		if (button != null)
-			Display.getDefault().syncExec(() -> {
-				if (!button.isDisposed())
-					button.setForeground(null);
-			});
+		/* Changed for SWT: the live state is a field, the button is released */
+		liveActive = false;
+		showLiveState();
 		if (srcImp == null)
 			return;
 		ImagePlus.removeImageListener(this);

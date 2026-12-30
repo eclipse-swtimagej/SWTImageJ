@@ -366,6 +366,12 @@ public class ImageJ implements ImageObserver, ShellListener, org.eclipse.swt.eve
 		configureProxy();
 		// loadCursors();
 		new ij.macro.StartupRunner().run(batchMode); // run RunAtStartup and AutoRun macros
+		/*
+		 * Remote control (opt-in, e.g. for tests): macros sent by another process on this
+		 * computer are run (see OtherInstance), also when embedded in an application
+		 */
+		if(Boolean.getBoolean("swtimagej.remote"))
+			OtherInstance.startServer(true);
 		IJ.showStatus(version() + m.getPluginCount() + " commands; " + m.getMacroCount() + str);
 		// startSleak();
 	}

@@ -7,7 +7,6 @@ import java.awt.Dimension;
 import java.awt.Font;
 import java.awt.FontMetrics;
 import java.awt.Graphics;
-import java.awt.Graphics2D;
 import java.awt.RenderingHints;
 import java.awt.Shape;
 import java.awt.image.IndexColorModel;
@@ -41,8 +40,7 @@ import org.eclipse.swt.widgets.Composite;
 import org.eclipse.swt.widgets.Display;
 import org.eclipse.swt.widgets.Menu;
 import org.eclipse.swt.widgets.Shell;
-import org.jfree.swt.SWTGraphics2D;
-import org.jfree.swt.SWTUtils;
+import ij.swt.SWTConvert;
 
 import ij.IJ;
 import ij.ImageJ;
@@ -66,6 +64,7 @@ import ij.process.ImageProcessor;
 import ij.process.IntProcessor;
 import ij.swt.SwtToAwtLegacy;
 import ij.util.Tools;
+import ij.swt.GCDraw;
 
 public class ImageCanvas extends Canvas implements MouseListener, MouseWheelListener, MouseTrackListener, Cloneable, MouseMoveListener, PaintListener, DisposeListener {
 
@@ -490,12 +489,12 @@ public class ImageCanvas extends Canvas implements MouseListener, MouseWheelList
 
 	public void setSrcRect(java.awt.Rectangle srcRect) {
 
-		setSourceRect(SWTUtils.toSwtRectangle(srcRect));
+		setSourceRect(SWTConvert.toSwtRectangle(srcRect));
 	}
 
 	public java.awt.Rectangle getSrcRect() {
 
-		return SWTUtils.toAwtRectangleSimple(srcRect);
+		return SWTConvert.toAwtRectangle(srcRect);
 	}
 
 	public org.eclipse.swt.graphics.Rectangle getSrcRectSwt() {
@@ -560,10 +559,13 @@ public class ImageCanvas extends Canvas implements MouseListener, MouseWheelList
 		paint(event);
 	}
 
-	public SWTGraphics2D getGraphics() {
+	/**
+	 * Graphics on the GC of the current paint event, for code which still draws
+	 * with java.awt.Graphics (to be disposed, see ij.swt.GCGraphics).
+	 */
+	public java.awt.Graphics2D getGraphics() {
 
-		SWTGraphics2D g = new SWTGraphics2D(gc);
-		return g;
+		return new ij.swt.GCGraphics(gc);
 	}
 
 	/*
@@ -637,26 +639,40 @@ public class ImageCanvas extends Canvas implements MouseListener, MouseWheelList
 			this.setFocus();
 	}
 
-	/* Draws the overlays and the selection (a paint method with a GC argument) */
+	/* Draws the overlays and the selection (a paint method with a GC argument, which is disposed) */
 	public void paint(GC gc) {
 
-		SWTGraphics2D g = new SWTGraphics2D(gc);
-		paint(g);
-		g.dispose();
+		initGC(gc);
+		paintOverlays(gc);
 		gc.dispose();
 	}
 
-	/* Draws the overlays and the selection, for the flatten() command */
+	/* Draws the overlays and the selection on a Graphics of an SWT GC */
 	public void paint(Graphics g) {
+
+		paintOverlays(GCDraw.gc(g));
+	}
+
+	/**
+	 * Draws the overlays and the selection with an SWT GC (e.g., for the flatten()
+	 * command, see initGC())
+	 */
+	public void paintOverlays(GC gc) {
 
 		Roi roi = imp.getRoi();
 		Overlay overlay = imp.getOverlay();
 		if(overlay != null)
-			drawOverlay(overlay, g);
+			drawOverlay(overlay, gc);
 		if(showAllOverlay != null)
-			drawOverlay(showAllOverlay, g);
+			drawOverlay(showAllOverlay, gc);
 		if(roi != null)
-			drawRoi(roi, g);
+			drawRoi(roi, gc);
+	}
+
+	/** Sets the stroke the overlays are drawn with first (one pixel, square caps, mitered joins) */
+	public static void initGC(GC gc) {
+
+		GCDraw.setStroke(gc, new BasicStroke());
 	}
 
 	/* Paint function without temp image (see next function below)! */
@@ -800,9 +816,7 @@ public class ImageCanvas extends Canvas implements MouseListener, MouseWheelList
 					gc.setInterpolation(SWT.NONE);
 				}
 			}
-			SWTGraphics2D g = new SWTGraphics2D(gc);
-			setInterpolation(g, Prefs.interpolateScaledImages);
-			// setInterpolation(gc, Prefs.interpolateScaledImages);
+			initGC(gc);
 			try {
 			if(img != null || device) {
 				/*
@@ -850,22 +864,22 @@ public class ImageCanvas extends Canvas implements MouseListener, MouseWheelList
 			if(shifted) {
 				/* With the device pixels by half points, else by the whole points the image was drawn with */
 				double tx = device ? fracX * magnification : shiftX, ty = device ? fracY * magnification : shiftY;
-				g.setTransform(java.awt.geom.AffineTransform.getTranslateInstance(-tx, -ty));
+				GCDraw.setTransform(gc, java.awt.geom.AffineTransform.getTranslateInstance(-tx, -ty));
 				paintingShifted = true;
 			}
 			if(overlay != null)
-				drawOverlay(overlay, g);
+				drawOverlay(overlay, gc);
 			if(showAllOverlay != null)
-				drawOverlay(showAllOverlay, g);
+				drawOverlay(showAllOverlay, gc);
 			if(pastePreviewMode) {
 				drawPastePreview(gc, roi, pasteClipboard);
-				drawRoi(roi, g);
+				drawRoi(roi, gc);
 			} else if(roi != null)
-				drawRoi(roi, g);
+				drawRoi(roi, gc);
 			} finally {
 				if(shifted) {
 					paintingShifted = false;
-					g.setTransform(null);
+					GCDraw.setTransform(gc, null);
 				}
 			}
 			navigatorBounds = null;
@@ -876,8 +890,7 @@ public class ImageCanvas extends Canvas implements MouseListener, MouseWheelList
 			}
 			if(imp.isTooltipVisible())
 				drawTooltipOverlay(gc, imp.getTooltipX(), imp.getTooltipY(), imp.getTooltipText());
-			// if (IJ.debugMode) showFrameRate(g);
-			g.dispose();
+			// if (IJ.debugMode) showFrameRate(gc);
 		} catch(OutOfMemoryError e) {
 			IJ.outOfMemory("Paint");
 		}
@@ -975,7 +988,6 @@ public class ImageCanvas extends Canvas implements MouseListener, MouseWheelList
 		// gc.setAdvanced(true);
 		// gc.setAntialias(SWT.OFF);
 		// gc.setInterpolation(SWT.OFF);
-		// SWTGraphics2D g = new SWTGraphics2D(gc);
 		/* Is clipping of visible area here necessary? */
 		// gc.setClipping(srcRect);
 		/*
@@ -1013,9 +1025,7 @@ public class ImageCanvas extends Canvas implements MouseListener, MouseWheelList
 				/* On Windows drastically reduces the speed of display! */
 				newGC.setInterpolation(SWT.NONE);
 			}
-			SWTGraphics2D g = new SWTGraphics2D(newGC);
-			setInterpolation(g, Prefs.interpolateScaledImages);
-			// setInterpolation(gc, Prefs.interpolateScaledImages);
+			initGC(newGC);
 			// newGC.setClipping(this.getClientArea());
 			if(img != null) {
 				/*
@@ -1037,19 +1047,18 @@ public class ImageCanvas extends Canvas implements MouseListener, MouseWheelList
 				}
 			}
 			if(overlay != null)
-				drawOverlay(overlay, g);
+				drawOverlay(overlay, newGC);
 			if(showAllOverlay != null)
-				drawOverlay(showAllOverlay, g);
+				drawOverlay(showAllOverlay, newGC);
 			if(roi != null)
-				drawRoi(roi, g);
+				drawRoi(roi, newGC);
 			navigatorBounds = null;
 			if(fitToParent == false) {
 				if(srcRect.width < imageWidth || srcRect.height < imageHeight) {
 					drawZoomIndicator(newGC);
 				}
 			}
-			// if (IJ.debugMode) showFrameRate(g);
-			g.dispose();
+			// if (IJ.debugMode) showFrameRate(newGC);
 			/* ImageJ methods stop here! */
 			newGC.dispose();
 			// transform.dispose();
@@ -1947,19 +1956,6 @@ public class ImageCanvas extends Canvas implements MouseListener, MouseWheelList
 		marginRegion = null;
 	}
 
-	private void setInterpolation(Graphics g, boolean interpolate) {
-
-		if(magnification == 1)
-			return;
-		else if(magnification < 1.0 || interpolate) {
-			Object value = RenderingHints.VALUE_RENDER_QUALITY;
-			((Graphics2D)g).setRenderingHint(RenderingHints.KEY_RENDERING, value);
-		} else if(magnification > 1.0) {
-			Object value = RenderingHints.VALUE_INTERPOLATION_NEAREST_NEIGHBOR;
-			((Graphics2D)g).setRenderingHint(RenderingHints.KEY_INTERPOLATION, value);
-		}
-	}
-
 	public void setInterpolation(GC gc, boolean interpolate) {
 
 		if(magnification == 1.0) {
@@ -1979,7 +1975,7 @@ public class ImageCanvas extends Canvas implements MouseListener, MouseWheelList
 		}
 	}
 
-	private void drawRoi(Roi roi, Graphics g) {
+	private void drawRoi(Roi roi, GC gc) {
 
 		if(roi == currentRoi) {
 			Color lineColor = roi.getStrokeColor();
@@ -1990,14 +1986,14 @@ public class ImageCanvas extends Canvas implements MouseListener, MouseWheelList
 			boolean strokeSet = roi.getStroke() != null;
 			if(strokeSet)
 				roi.setStrokeWidth(1);
-			roi.draw(g);
+			roi.drawOn(gc);
 			roi.setStrokeColor(lineColor);
 			if(strokeSet)
 				roi.setStrokeWidth(lineWidth);
 			roi.setFillColor(fillColor);
 			currentRoi = null;
 		} else
-			roi.draw(g);
+			roi.drawOn(gc);
 	}
 
 	public int getSliceNumber(String label) {
@@ -2031,7 +2027,7 @@ public class ImageCanvas extends Canvas implements MouseListener, MouseWheelList
 	 * on not flattening, for the reasons noted at the call site.
 	 */
 
-	private void drawOverlay(Overlay overlay, Graphics g) {
+	private void drawOverlay(Overlay overlay, GC gc) {
 
 		if(imp != null && imp.getHideOverlay() && overlay != showAllOverlay)
 			return;
@@ -2041,7 +2037,7 @@ public class ImageCanvas extends Canvas implements MouseListener, MouseWheelList
 		Color labelColor = overlay.getLabelColor();
 		if(labelColor == null)
 			labelColor = Color.white;
-		initGraphics(overlay, g, labelColor, Roi.getColor());
+		initGraphics(overlay, gc, labelColor, Roi.getColor());
 		int n = overlay.size();
 		int currentImage = imp != null ? imp.getCurrentSlice() : -1;
 		int stackSize = imp.getStackSize();
@@ -2144,7 +2140,7 @@ public class ImageCanvas extends Canvas implements MouseListener, MouseWheelList
 				boolean match = (c == 0 || c == channel) && (z == 0 || z == slice) && (t == 0 || t == frame);
 				// IJ.log("drawOverlay1: i="+i+", pos="+roi.getPosition()+" "+c+" "+z+" "+t+" "+match+" "+roiManagerShowAllMode);
 				if(match || roiManagerShowAllMode || position == PointRoi.POINTWISE_POSITION)
-					drawOverlayRoi(g, roi, labelIndex);
+					drawOverlayRoi(gc, roi, labelIndex);
 			} else {
 				int position = stackSize > 1 ? roi.getPosition() : 0;
 				if(stackSize > 1 && position == 0 && c == 1) {
@@ -2162,12 +2158,12 @@ public class ImageCanvas extends Canvas implements MouseListener, MouseWheelList
 				if((roi instanceof PointRoi) && Prefs.showAllPoints)
 					position = 0;
 				if(position == 0 || position == currentImage || roiManagerShowAllMode)
-					drawOverlayRoi(g, roi, labelIndex);
+					drawOverlayRoi(gc, roi, labelIndex);
 			}
 		}
 		if(debugCulling)
 			IJ.log("drawOverlay: " + drawn + "/" + n + " ROIs, " + labelled + " labels, mag=" + IJ.d2s(getMagnification(), 3) + ", cull=" + cullInvisibleRois + ", suppress=" + suppressSmallLabels + ", srcRect=" + srcRect);
-		((Graphics2D)g).setStroke(Roi.onePixelWide);
+		GCDraw.setStroke(gc, Roi.onePixelWide);
 		drawNames = false;
 		font = null;
 	}
@@ -2179,12 +2175,12 @@ public class ImageCanvas extends Canvas implements MouseListener, MouseWheelList
 	 * thickness and text are unstretched. Each bar stays at the corner of the image it was placed
 	 * at (see getBarAnchors()). The other overlays: as the image.
 	 */
-	private void drawOverlayRoi(Graphics g, Roi roi, int index) {
+	private void drawOverlayRoi(GC gc, Roi roi, int index) {
 
 		String name = roi.getName();
 		double[] anchor = barAnchors != null && name != null ? barAnchors.get(name) : null;
 		if(anchor == null) {
-			drawRoi(g, roi, index);
+			drawRoi(gc, roi, index);
 			return;
 		}
 		float ax = aspectRatioX, ay = aspectRatioY;
@@ -2209,20 +2205,21 @@ public class ImageCanvas extends Canvas implements MouseListener, MouseWheelList
 		/* Drawn with the stretch bx, by: moved so that the anchor is where the stretched image has it */
 		double dx = (anchorX - srcRect.x) * magnification * (ax - bx);
 		double dy = (anchorY - srcRect.y) * magnification * (ay - by);
-		Graphics2D g2d = (Graphics2D)g;
-		java.awt.geom.AffineTransform saved = g2d.getTransform();
+		java.awt.geom.AffineTransform saved = GCDraw.getTransform(gc);
 		barAspectX = bx;
 		barAspectY = by;
 		aspectRatioX = bx;
 		aspectRatioY = by;
 		try {
-			g2d.translate(dx, dy);
-			drawRoi(g, roi, index);
+			java.awt.geom.AffineTransform moved = new java.awt.geom.AffineTransform(saved);
+			moved.translate(dx, dy);
+			GCDraw.setTransform(gc, moved);
+			drawRoi(gc, roi, index);
 		} finally {
 			barAspectX = barAspectY = 0;
 			aspectRatioX = ax;
 			aspectRatioY = ay;
-			g2d.setTransform(saved);
+			GCDraw.setTransform(gc, saved);
 		}
 	}
 
@@ -2312,12 +2309,12 @@ public class ImageCanvas extends Canvas implements MouseListener, MouseWheelList
 		return (bounds.x + bounds.width + slack) >= visible.x && (bounds.x - slack) <= (visible.x + visible.width) && (bounds.y + bounds.height + slack) >= visible.y && (bounds.y - slack) <= (visible.y + visible.height);
 	}
 
-	void drawOverlay(Graphics g) {
+	void drawOverlay(GC gc) {
 
-		drawOverlay(imp.getOverlay(), g);
+		drawOverlay(imp.getOverlay(), gc);
 	}
 
-	private void initGraphics(Overlay overlay, Graphics g, Color textColor, Color defaultColor) {
+	private void initGraphics(Overlay overlay, GC gc, Color textColor, Color defaultColor) {
 
 		if(smallFont == null) {
 			smallFont = new Font("SansSerif", Font.PLAIN, 9);
@@ -2343,13 +2340,10 @@ public class ImageCanvas extends Canvas implements MouseListener, MouseWheelList
 			bgColor = defaultColor;
 		}
 		this.defaultColor = defaultColor;
-		Font font = overlay != null ? overlay.getLabelFont() : null;
-		if(font != null && font.getSize() > 12)
-			((Graphics2D)g).setRenderingHint(RenderingHints.KEY_TEXT_ANTIALIASING, RenderingHints.VALUE_TEXT_ANTIALIAS_ON);
-		g.setColor(defaultColor);
+		GCDraw.setColor(gc, defaultColor);
 	}
 
-	void drawRoi(Graphics g, Roi roi, int index) {
+	void drawRoi(GC gc, Roi roi, int index) {
 
 		ImagePlus imp2 = roi.getImage();
 		roi.setImage(imp);
@@ -2357,18 +2351,18 @@ public class ImageCanvas extends Canvas implements MouseListener, MouseWheelList
 		if(saveColor == null && roi.getFillColor() == null)
 			roi.setStrokeColor(defaultColor);
 		if(roi.getStroke() == null)
-			((Graphics2D)g).setStroke(Roi.onePixelWide);
+			GCDraw.setStroke(gc, Roi.onePixelWide);
 		if(roi instanceof TextRoi)
-			((TextRoi)roi).drawText(g);
+			((TextRoi)roi).drawText(gc);
 		else
-			roi.drawOverlay(g);
+			roi.drawOverlayOn(gc);
 		roi.setStrokeColor(saveColor);
 		if(index >= 0) {
 			if(roi == currentRoi)
-				g.setColor(Roi.getColor());
+				GCDraw.setColor(gc, Roi.getColor());
 			else
-				g.setColor(defaultColor);
-			drawRoiLabel(g, index, roi);
+				GCDraw.setColor(gc, defaultColor);
+			drawRoiLabel(gc, index, roi);
 		}
 		if(imp2 != null)
 			roi.setImage(imp2);
@@ -2376,7 +2370,7 @@ public class ImageCanvas extends Canvas implements MouseListener, MouseWheelList
 			roi.setImage(null);
 	}
 
-	void drawRoiLabel(Graphics g, int index, Roi roi) {
+	void drawRoiLabel(GC gc, int index, Roi roi) {
 
 		if(roi.isCursor())
 			return;
@@ -2409,12 +2403,12 @@ public class ImageCanvas extends Canvas implements MouseListener, MouseWheelList
 			crossSize = pointSize + 10 + 2 * pointSize;
 		}
 		if(font != null) {
-			g.setFont(font);
+			GCDraw.setFont(gc, font);
 			size = font.getSize();
 		} else if(size == 12)
-			g.setFont(largeFont);
+			GCDraw.setFont(gc, largeFont);
 		else
-			g.setFont(smallFont);
+			GCDraw.setFont(gc, smallFont);
 		boolean drawingList = index >= LIST_OFFSET;
 		if(drawingList)
 			index -= LIST_OFFSET;
@@ -2423,8 +2417,8 @@ public class ImageCanvas extends Canvas implements MouseListener, MouseWheelList
 			label = roi.getName();
 		if(label == null)
 			return;
-		FontMetrics metrics = g.getFontMetrics();
-		int w = metrics.stringWidth(label);
+		org.eclipse.swt.graphics.FontMetrics metrics = gc.getFontMetrics();
+		int w = GCDraw.stringWidth(gc, label);
 		x = x + width / 2 - w / 2;
 		y = y + height / 2 + Math.max(size / 2, 6);
 		int h = metrics.getAscent() + metrics.getDescent();
@@ -2437,8 +2431,8 @@ public class ImageCanvas extends Canvas implements MouseListener, MouseWheelList
 			int h2 = h;
 			if(font != null && font.getSize() > 14)
 				h2 = (int)(h2 * 0.8);
-			g.setColor(bgColor);
-			g.fillRoundRect(x - 1 + xoffset, y - h2 + 2 + yoffset, w + 1, h2 - 2, 5, 5);
+			GCDraw.setColor(gc, bgColor);
+			GCDraw.fillRoundRect(gc, x - 1 + xoffset, y - h2 + 2 + yoffset, w + 1, h2 - 2, 5, 5);
 		}
 		if(labelRects != null && index < labelRects.length) {
 			if(pointRoi) {
@@ -2470,10 +2464,10 @@ public class ImageCanvas extends Canvas implements MouseListener, MouseWheelList
 			} else
 				labelRects[index] = new Rectangle(x - 3, y - h + 1, w + 4, h);
 		}
-		g.setColor(labelColor);
+		GCDraw.setColor(gc, labelColor);
 		/* The position of the AWT version: the label is centered in its background! */
-		g.drawString(label, x + xoffset, y - 2 + yoffset);
-		g.setColor(defaultColor);
+		GCDraw.drawString(gc, label, x + xoffset, y - 2 + yoffset);
+		GCDraw.setColor(gc, defaultColor);
 	}
 
 	private void drawTooltipOverlay(GC gc, int x, int y, String text) {
@@ -2482,8 +2476,7 @@ public class ImageCanvas extends Canvas implements MouseListener, MouseWheelList
 			return;
 		/*
 		 * gc is the same native GC that drawOverlay()/drawRoiLabel() just drew ROI Manager
-		 * "Labels" through moments ago (via the SWTGraphics2D AWT bridge wrapping this exact
-		 * gc, in paint(PaintEvent) above) - that leaves a small 9-12pt font stuck on it
+		 * "Labels" through moments ago (in paint(PaintEvent) above) - that leaves a small 9-12pt font stuck on it
 		 * afterwards, which this method would otherwise silently inherit instead of using the
 		 * canvas's own normal font, making the tooltip text shrink whenever Labels is on.
 		 */
@@ -2662,7 +2655,7 @@ public class ImageCanvas extends Canvas implements MouseListener, MouseWheelList
 	long firstFrame;
 	int frames, fps;
 
-	void showFrameRate(Graphics g) {
+	void showFrameRate(GC gc) {
 
 		frames++;
 		if(System.currentTimeMillis() > firstFrame + 1000) {
@@ -2670,10 +2663,10 @@ public class ImageCanvas extends Canvas implements MouseListener, MouseWheelList
 			fps = frames;
 			frames = 0;
 		}
-		g.setColor(Color.white);
-		g.fillRect(10, 12, 50, 15);
-		g.setColor(Color.black);
-		g.drawString((int)(fps + 0.5) + " fps", 10, 25);
+		GCDraw.setColor(gc, Color.white);
+		GCDraw.fillRect(gc, 10, 12, 50, 15);
+		GCDraw.setColor(gc, Color.black);
+		GCDraw.drawString(gc, (int)(fps + 0.5) + " fps", 10, 25);
 	}
 
 	public Dimension getPreferredSize() {
@@ -2973,8 +2966,14 @@ public class ImageCanvas extends Canvas implements MouseListener, MouseWheelList
 		ImageWindow win = imp.getWindow();
 		Composite area = win != null && win.parentComposite != null ? win.parentComposite : getParent();
 		Rectangle client = area.getClientArea();
-		int cw = (int)Math.max(1, Math.min(client.width, Math.round(imageWidth * mag)));
-		int ch = (int)Math.max(1, Math.min(client.height, Math.round(imageHeight * mag)));
+		/* A hidden view has no size: the size of the magnification, fitted on the next resize (see resizeCanvas) */
+		int maxWidth = client.width > 0 && client.height > 0 ? client.width : Integer.MAX_VALUE;
+		int maxHeight = client.width > 0 && client.height > 0 ? client.height : Integer.MAX_VALUE;
+		int cw = (int)Math.max(1, Math.min(maxWidth, Math.round(imageWidth * mag)));
+		int ch = (int)Math.max(1, Math.min(maxHeight, Math.round(imageHeight * mag)));
+		/* An explicit zoom replaces a pending fit (an image opened in a hidden view) */
+		fitPending = false;
+		openPending = false;
 		Point size = getSize(), before = getLocation();
 		if(size.x != cw || size.y != ch) {
 			setSize(cw, ch);
@@ -3394,6 +3393,12 @@ public class ImageCanvas extends Canvas implements MouseListener, MouseWheelList
 	/** Resizes the canvas when the user resizes the window. */
 	void resizeCanvas(int width, int height) {
 
+		/*
+		 * Changed for SWT: a hidden or minimized view (e.g., a tab in the background) has no size.
+		 * The canvas keeps its size and source rectangle and is adjusted on the next resize.
+		 */
+		if(width <= 0 || height <= 0)
+			return;
 		ImageWindow win = imp.getWindow();
 		if(!maxBoundsReset && (width > dstWidth || height > dstHeight) && win != null && win.maxBounds != null && width != win.maxBounds.width - 10) {
 			if(resetMaxBoundsCount != 0)
@@ -3414,7 +3419,8 @@ public class ImageCanvas extends Canvas implements MouseListener, MouseWheelList
 		if(height > imageHeight * magnification)
 			height = (int)(imageHeight * magnification);
 		Point size = getSize();
-		if(srcRect.width < imageWidth || srcRect.height < imageHeight || (painted && (width != size.x || height != size.y))) {
+		/* Changed for SWT: also if the canvas was zoomed in a hidden view (dstWidth, dstHeight not the size shown) */
+		if(srcRect.width < imageWidth || srcRect.height < imageHeight || (painted && (width != size.x || height != size.y)) || width != dstWidth || height != dstHeight) {
 			setSize(width, height);
 			srcRect.width = (int)(dstWidth / magnification);
 			srcRect.height = (int)(dstHeight / magnification);
@@ -3624,6 +3630,8 @@ public class ImageCanvas extends Canvas implements MouseListener, MouseWheelList
 		if(magnification >= getMaxMagnification() - 1e-9)
 			return;
 		scaleToFit = false;
+		fitPending = false;
+		openPending = false;
 		boolean mouseMoved = sqr(sx - lastZoomSX) + sqr(sy - lastZoomSY) > MAX_MOUSEMOVE_ZOOM * MAX_MOUSEMOVE_ZOOM;
 		lastZoomSX = sx;
 		lastZoomSY = sy;
@@ -3748,6 +3756,12 @@ public class ImageCanvas extends Canvas implements MouseListener, MouseWheelList
 		 * newHeight <= max.height; if (fitsHorizontally && fitsVertically) { return new
 		 * Dimension(newWidth, newHeight); } else return null;
 		 */
+		/*
+		 * Changed for SWT: without a size of the parent (a hidden view) the canvas gets the size of
+		 * the magnification and is fitted into the parent on the next resize (see resizeCanvas).
+		 */
+		if(max[0].width <= 0 || max[0].height <= 0)
+			return new Dimension(newWidth, newHeight);
 		boolean fitsHorizontally = newWidth <= max[0].width;
 		boolean fitsVertically = newHeight <= max[0].height;
 		if(fitsHorizontally && fitsVertically)
@@ -3778,6 +3792,8 @@ public class ImageCanvas extends Canvas implements MouseListener, MouseWheelList
 		}
 		if(magnification <= zoomLevels[0])
 			return;
+		fitPending = false;
+		openPending = false;
 		boolean mouseMoved = sqr(sx - lastZoomSX) + sqr(sy - lastZoomSY) > MAX_MOUSEMOVE_ZOOM * MAX_MOUSEMOVE_ZOOM;
 		lastZoomSX = sx;
 		lastZoomSY = sy;
@@ -4109,7 +4125,7 @@ public class ImageCanvas extends Canvas implements MouseListener, MouseWheelList
 		isClicked = true;
 		flags = SwtToAwtLegacy.fromSwtMouseEvent(e);
 		// System.out.println(flags);
-		java.awt.event.MouseEvent evt = SWTUtils.toAwtMouseEvent(e);
+		java.awt.event.MouseEvent evt = SWTConvert.toAwtMouseEvent(e);
 		calculateAspectRatio();
 		startX = toViewX(e.x);
 		startY = toViewY(e.y);
@@ -4187,7 +4203,7 @@ public class ImageCanvas extends Canvas implements MouseListener, MouseWheelList
 		Rectangle rec = null;
 		if(roi1 != null) {
 			java.awt.Rectangle bounds = roi1.getBounds();
-			rec = SWTUtils.toSwtRectangle(bounds);
+			rec = SWTConvert.toSwtRectangle(bounds);
 		}
 		final int size1 = roi1 != null ? roi1.size() : 0;
 		final Rectangle r1 = roi1 != null ? rec : null;
@@ -4218,7 +4234,7 @@ public class ImageCanvas extends Canvas implements MouseListener, MouseWheelList
 				Roi roi = imp.getRoi();
 				if(roi != null && (tolerance == 0.0 || imp.isThreshold()) && roi.contains(ox, oy)) {
 					/* Convert to SWT Rectangle */
-					Rectangle r = SWTUtils.toSwtRectangle(roi.getBounds());
+					Rectangle r = SWTConvert.toSwtRectangle(roi.getBounds());
 					// Rectangle r = roi.getBounds();
 					if(r.width == imageWidth && r.height == imageHeight)
 						imp.deleteRoi();
@@ -4391,7 +4407,7 @@ public class ImageCanvas extends Canvas implements MouseListener, MouseWheelList
 
 		/* Converting SWT to AWT MouseEvents! */
 		// java.awt.event.MouseEvent evt = SWTUtils.toAwtMouseEvent(e);
-		java.awt.event.MouseEvent evt = SWTUtils.toAwtMouseEvent(e);
+		java.awt.event.MouseEvent evt = SWTConvert.toAwtMouseEvent(e);
 		flags = SwtToAwtLegacy.fromSwtMouseEvent(e);
 		PlugInTool tool = Toolbar.getPlugInTool();
 		if(tool != null) {
@@ -4421,7 +4437,7 @@ public class ImageCanvas extends Canvas implements MouseListener, MouseWheelList
 		flags = SwtToAwtLegacy.fromSwtMouseEvent(e);
 		/* Using SWT! */
 		// java.awt.event.MouseEvent evt = SWTUtils.toAwtMouseEvent(e);
-		java.awt.event.MouseEvent evt = SWTUtils.toAwtMouseEvent(e);
+		java.awt.event.MouseEvent evt = SWTConvert.toAwtMouseEvent(e);
 		calculateAspectRatio();
 		int x = toViewX(e.x);
 		int y = toViewY(e.y);
@@ -4452,7 +4468,7 @@ public class ImageCanvas extends Canvas implements MouseListener, MouseWheelList
 		// int sy = e.getY();
 
 		/* Converting SWT to AWT MouseEvents! */
-		java.awt.event.MouseEvent evt = SWTUtils.toAwtMouseEvent(e);
+		java.awt.event.MouseEvent evt = SWTConvert.toAwtMouseEvent(e);
 		calculateAspectRatio();
 		int sx = toViewX(e.x);
 		int sy = toViewY(e.y);
@@ -4500,7 +4516,7 @@ public class ImageCanvas extends Canvas implements MouseListener, MouseWheelList
 				return;
 			}
 			/* Convert to SWT Rectangle */
-			Rectangle rec = SWTUtils.toSwtRectangle(roi.getBounds());
+			Rectangle rec = SWTConvert.toSwtRectangle(roi.getBounds());
 			Rectangle r = rec;
 			int type = roi.getType();
 			if(type == Roi.RECTANGLE && r.width == imp.getWidth() && r.height == imp.getHeight() && roi.getPasteMode() == Roi.NOT_PASTING && !(roi instanceof ImageRoi)) {
@@ -4732,7 +4748,7 @@ public class ImageCanvas extends Canvas implements MouseListener, MouseWheelList
 			navigating = false;
 			return;
 		}
-		java.awt.event.MouseEvent evt = SWTUtils.toAwtMouseEvent(e);
+		java.awt.event.MouseEvent evt = SWTConvert.toAwtMouseEvent(e);
 		/* mouseClicked implementation! */
 		if(isClicked) {
 			mouseClicked(e);
@@ -4780,7 +4796,7 @@ public class ImageCanvas extends Canvas implements MouseListener, MouseWheelList
 		Roi roi = imp.getRoi();
 		if(roi != null) {
 			/* Convert to SWT Rectangle */
-			Rectangle r = SWTUtils.toSwtRectangle(roi.getBounds());
+			Rectangle r = SWTConvert.toSwtRectangle(roi.getBounds());
 			// Rectangle r = roi.getBounds();
 			int type = roi.getType();
 			if((r.width == 0 || r.height == 0) && !(type == Roi.POLYGON || type == Roi.POLYLINE || type == Roi.ANGLE || type == Roi.LINE) && !(roi instanceof TextRoi) && roi.getState() == roi.CONSTRUCTING && type != roi.POINT)
@@ -4887,7 +4903,7 @@ public class ImageCanvas extends Canvas implements MouseListener, MouseWheelList
 				navigating = false;
 			return;
 		}
-		java.awt.event.MouseEvent evt = SWTUtils.toAwtMouseEvent(e);
+		java.awt.event.MouseEvent evt = SWTConvert.toAwtMouseEvent(e);
 		flags = SwtToAwtLegacy.fromSwtMouseEvent(e);
 		/* Detect mouse drag - Left Button pressed! */
 		if((e.stateMask & SWT.BUTTON1) != 0) {

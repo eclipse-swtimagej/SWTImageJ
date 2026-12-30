@@ -254,6 +254,9 @@ final class SmoothView {
 		if(ic.isDisposed())
 			return;
 		org.eclipse.swt.graphics.Point size = ic.getSize();
+		/* A hidden view lays the canvas out with no size: the size of the view */
+		if(size.x <= 0 || size.y <= 0)
+			size = new org.eclipse.swt.graphics.Point(ic.dstWidth, ic.dstHeight);
 		boolean inside = x >= 0 && y >= 0 && x < size.x && y < size.y;
 		if(!inside) {
 			x = size.x / 2;
