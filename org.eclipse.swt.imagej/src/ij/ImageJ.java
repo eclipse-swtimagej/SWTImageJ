@@ -325,6 +325,10 @@ public class ImageJ implements ImageObserver, ShellListener, org.eclipse.swt.eve
 		progressBar.setLayoutData(gd_canvas);
 		progressBar.addKeyListener(this);
 		progressBar.addMouseListener(this);
+		if(Toolbar.isVertical()) {
+			toolbar.init();
+			updateStatusBarLayout();
+		}
 		/* Set's the instance in ImageJ! */
 		IJ.init(this);
 		resetKeysWhenFocusLeavesImageJ();
@@ -340,7 +344,10 @@ public class ImageJ implements ImageObserver, ShellListener, org.eclipse.swt.eve
 			shell.layout(true, true);
 			shell.pack();
 			Dimension tbSize = toolbar.getPreferredSize();
-			shell.setSize(tbSize.width + 30, 130);
+			if(Toolbar.isVertical())
+				shell.setSize(shell.computeSize(SWT.DEFAULT, SWT.DEFAULT));
+			else
+				shell.setSize(tbSize.width + 30, 130);
 			IJ.runPlugIn("ij.plugin.DragAndDrop", "");
 		}
 		if(err1 != null)
@@ -513,10 +520,83 @@ public class ImageJ implements ImageObserver, ShellListener, org.eclipse.swt.eve
 		});
 	}
 
+	/* Changed for SWT: the status text of the vertical toolbar in the status bar of an embedding application */
+	private static volatile java.util.function.Consumer<String> statusHandler;
+
+	/**
+	 * Sets a handler (called in the user interface thread) that shows the status
+	 * text while the toolbar is vertical, e.g., in the status bar of an embedding
+	 * application. The narrow status line below the vertical toolbar is hidden then.
+	 * null: the status line of ImageJ.
+	 */
+	public static void setStatusHandler(java.util.function.Consumer<String> handler) {
+
+		statusHandler = handler;
+		ImageJ ij = IJ.getInstance();
+		if(ij != null)
+			Display.getDefault().asyncExec(ij::updateStatusBarLayout);
+	}
+
 	private void updateStatusLine() {
 
-		if(statusLine != null && !statusLine.isDisposed())
+		java.util.function.Consumer<String> handler = statusHandler;
+		if(handler != null && Toolbar.isVertical()) {
+			try {
+				handler.accept(statusText);
+			} catch(RuntimeException e) {
+				e.printStackTrace();
+			}
+		}
+		if(statusLine != null && !statusLine.isDisposed()) {
 			statusLine.setText(statusText);
+			/* The narrow status line of the vertical toolbar shows the complete text as tooltip */
+			if(Toolbar.isVertical())
+				statusLine.setToolTipText(statusText == null || statusText.isEmpty() ? null : statusText);
+		}
+	}
+
+	private int defaultStatusWidth = Integer.MIN_VALUE, defaultProgressWidth;
+
+	/**
+	 * Changed for SWT: the status line and the progress bar below the toolbar, in
+	 * the width of the vertical toolbar (or as before in a row).
+	 */
+	public void updateStatusBarLayout() {
+
+		if(statusBar == null || statusBar.isDisposed() || toolbar == null || toolbar.isDisposed())
+			return;
+		GridData statusData = (GridData)statusLine.getLayoutData();
+		GridData progressData = (GridData)progressBar.getLayoutData();
+		GridLayout layout = (GridLayout)statusBar.getLayout();
+		if(defaultStatusWidth == Integer.MIN_VALUE) {
+			defaultStatusWidth = statusData.widthHint;
+			defaultProgressWidth = progressData.widthHint;
+		}
+		boolean handled = statusHandler != null;
+		if(Toolbar.isVertical()) {
+			int width = Math.max(16, toolbar.getPreferredSize().width - 2 * layout.marginWidth);
+			layout.numColumns = 1;
+			statusData.widthHint = width;
+			statusData.horizontalAlignment = SWT.FILL;
+			/* The text in the status bar of the embedding application */
+			statusData.exclude = handled;
+			statusLine.setVisible(!handled);
+			progressData.widthHint = width;
+			progressData.horizontalAlignment = SWT.CENTER;
+			progressBar.init(width, (int)(ProgressBar.HEIGHT));
+			statusLine.setToolTipText(statusText == null || statusText.isEmpty() ? null : statusText);
+		} else {
+			layout.numColumns = 2;
+			statusData.exclude = false;
+			statusLine.setVisible(true);
+			statusData.widthHint = defaultStatusWidth;
+			statusData.horizontalAlignment = SWT.LEFT;
+			progressData.widthHint = defaultProgressWidth;
+			progressData.horizontalAlignment = SWT.RIGHT;
+			progressBar.init(defaultProgressWidth, (int)(ProgressBar.HEIGHT));
+			statusLine.setToolTipText(null);
+		}
+		statusBar.layout(true, true);
 	}
 
 	public ProgressBar getProgressBar() {
@@ -1359,6 +1439,8 @@ public class ImageJ implements ImageObserver, ShellListener, org.eclipse.swt.eve
 		if(old != null && !old.isDisposed())
 			old.dispose();
 		progressBar.init((int)(ProgressBar.WIDTH * scale), (int)(ProgressBar.HEIGHT));
+		if(Toolbar.isVertical())
+			updateStatusBarLayout();
 		shell.layout();
 	}
 

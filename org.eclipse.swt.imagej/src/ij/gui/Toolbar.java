@@ -29,6 +29,7 @@ import org.eclipse.swt.widgets.Shell;
 
 import ij.IJ;
 import ij.IJEventListener;
+import ij.ImageJ;
 import ij.ImagePlus;
 import ij.Menus;
 import ij.Prefs;
@@ -141,6 +142,20 @@ public class Toolbar extends org.eclipse.swt.widgets.Canvas implements PaintList
 	private static int extraHeight;
 	/* The height hint of the layout without the additional height */
 	private int defaultHeightHint = -1;
+	/*
+	 * Changed for SWT: the toolbar can be drawn vertically in two columns (option
+	 * of the "More Tools" menu, stored in the preferences). Only when ImageJ is
+	 * embedded in an application which shows the status text elsewhere (see
+	 * ImageJ.setStatusHandler): the narrow standalone window would cut the status
+	 * line and the progress bar.
+	 */
+	private static final String VERTICAL = "toolbar.vertical";
+	/* The positions of the built-in tools before the gap (toolIndex) */
+	private static final int BUILTIN_SLOTS = 12;
+	private static boolean vertical = isVerticalAvailable() && Prefs.get(VERTICAL, false);
+	private static final int columns = 2;
+	private static final java.util.List<Runnable> layoutListeners = new java.util.concurrent.CopyOnWriteArrayList<>();
+	private int defaultWidthHint = Integer.MIN_VALUE, defaultAlignment;
 	private static int gapSize;
 	private static int offset;
 	org.eclipse.swt.graphics.Color bg = ij.swt.Color.backGround;
@@ -160,6 +175,8 @@ public class Toolbar extends org.eclipse.swt.widgets.Canvas implements PaintList
 
 		super(parent, SWT.TRANSPARENT | SWT.DOUBLE_BUFFERED);
 		this.parent = parent;
+		/* Changed for SWT: read again, the class can be loaded before the preferences (e.g. by a layout listener of an embedding application) */
+		vertical = isVerticalAvailable() && Prefs.get(VERTICAL, false);
 		init();
 		down = new boolean[MAX_TOOLS];
 		resetButtons();
@@ -215,16 +232,191 @@ public class Toolbar extends org.eclipse.swt.widgets.Canvas implements PaintList
 			}
 		}
 		buttonWidth += extra;
-		buttonHeight += extraHeight;
+		/* The vertical toolbar has the extra room (e.g. for a shadow of the bar) once, below and right of the buttons */
+		if (!vertical)
+			buttonHeight += extraHeight;
 		offset += extra / 2;
+		gapSize = GAP_SIZE;
+		ps = new Dimension(buttonWidth * NUM_BUTTONS - (buttonWidth - gapSize) + nExtraTools * buttonWidth, buttonHeight);
+		if (vertical)
+			ps = verticalSize();
 		/* The height of the layout (the canvas has a fixed height hint) */
 		if (getLayoutData() instanceof org.eclipse.swt.layout.GridData gd) {
 			if (defaultHeightHint < 0)
 				defaultHeightHint = gd.heightHint;
-			gd.heightHint = extraHeight > 0 ? Math.max(defaultHeightHint, buttonHeight + 1) : defaultHeightHint;
+			if (defaultWidthHint == Integer.MIN_VALUE) {
+				defaultWidthHint = gd.widthHint;
+				defaultAlignment = gd.horizontalAlignment;
+			}
+			if (vertical) {
+				/* Centered (e.g. in a wider view) with the same margin left and right */
+				gd.widthHint = ps.width;
+				gd.heightHint = ps.height;
+				gd.horizontalAlignment = SWT.CENTER;
+			} else {
+				gd.widthHint = defaultWidthHint;
+				gd.horizontalAlignment = defaultAlignment;
+				gd.heightHint = extraHeight > 0 ? Math.max(defaultHeightHint, buttonHeight + 1) : defaultHeightHint;
+			}
 		}
-		gapSize = GAP_SIZE;
-		ps = new Dimension(buttonWidth * NUM_BUTTONS - (buttonWidth - gapSize) + nExtraTools * buttonWidth, buttonHeight);
+	}
+
+	/* The size of the vertical toolbar: the built-in tools, the gap and the custom tools in rows */
+	private Dimension verticalSize() {
+
+		int rows = builtinRows() + (getNumTools() - CUSTOM1 + columns - 1) / columns;
+		return new Dimension(columns * buttonWidth + 2 * scale, rows * buttonHeight + gapSize + 2 + extraHeight);
+	}
+
+	private static int builtinRows() {
+
+		return (BUILTIN_SLOTS + columns - 1) / columns;
+	}
+
+	/*
+	 * The top left corner of the button at a toolbar position (see toolIndex): in a
+	 * row, or vertical in rows of two columns
+	 */
+	private org.eclipse.swt.graphics.Point slot(int index) {
+
+		if (!vertical) {
+			int x = index * buttonWidth + 1 * scale;
+			if (index > BUILTIN_SLOTS)
+				x -= buttonWidth - gapSize;
+			return new org.eclipse.swt.graphics.Point(x, 0);
+		}
+		if (index < BUILTIN_SLOTS)
+			return new org.eclipse.swt.graphics.Point(1 * scale + (index % columns) * buttonWidth, (index / columns) * buttonHeight);
+		int k = Math.max(0, index - BUILTIN_SLOTS - 1);
+		return new org.eclipse.swt.graphics.Point(1 * scale + (k % columns) * buttonWidth, builtinRows() * buttonHeight + gapSize + (k / columns) * buttonHeight);
+	}
+
+	/* The tool at a position of the toolbar, -1 in the gap (or outside of the buttons of the vertical toolbar) */
+	private int toolAt(int x, int y) {
+
+		if (!vertical)
+			return inGap(x) ? -1 : toolID(x);
+		if (x < 0 || y < 0)
+			return -1;
+		int col = Math.max(0, x - 1 * scale) / buttonWidth;
+		if (col >= columns)
+			return -1;
+		int builtinHeight = builtinRows() * buttonHeight;
+		if (y < builtinHeight) {
+			int index = (y / buttonHeight) * columns + col;
+			return index < BUILTIN_SLOTS ? toolForIndex(index) : -1;
+		}
+		y -= builtinHeight + gapSize;
+		if (y < 0)
+			return -1;
+		int tool = CUSTOM1 + (y / buttonHeight) * columns + col;
+		return tool < getNumTools() ? tool : -1;
+	}
+
+	/** Returns true if the toolbar is drawn vertically. */
+	public static boolean isVertical() {
+
+		return vertical;
+	}
+
+	/**
+	 * Returns true if the vertical toolbar is available: ImageJ is embedded in an
+	 * application (not the standalone ImageJ window).
+	 */
+	public static boolean isVerticalAvailable() {
+
+		ImageJ ij = IJ.getInstance();
+		if (ij != null)
+			return ij.embedded;
+		/* While ImageJ is created: the standalone application sets STANDALONE */
+		return ImageJ.SWT_MODE != ImageJ.STANDALONE;
+	}
+
+	/** Draws the toolbar vertically (true) or in a row (false), stored in the preferences. */
+	public static void setVertical(boolean vertical) {
+
+		if (vertical && !isVerticalAvailable())
+			return;
+		if (Toolbar.vertical == vertical)
+			return;
+		Toolbar.vertical = vertical;
+		Prefs.set(VERTICAL, vertical);
+		layoutChanged();
+	}
+
+	/**
+	 * Adds a listener that is notified (user interface thread) after the toolbar
+	 * changed its orientation or its size (added or removed tools).
+	 */
+	public static void addLayoutListener(Runnable listener) {
+
+		if (listener != null)
+			layoutListeners.add(listener);
+	}
+
+	public static void removeLayoutListener(Runnable listener) {
+
+		layoutListeners.remove(listener);
+	}
+
+	/* The orientation or (added or removed tools) the size of the toolbar changed */
+	private static void layoutChanged() {
+
+		Display display = Display.getDefault();
+		Runnable update = () -> {
+			Toolbar tb = instance;
+			if (tb != null && !tb.isDisposed())
+				tb.applyLayout();
+			runLayoutListeners();
+		};
+		if (display.getThread() == Thread.currentThread())
+			update.run();
+		else
+			display.asyncExec(update);
+	}
+
+	private static void runLayoutListeners() {
+
+		for (Runnable listener : layoutListeners) {
+			try {
+				listener.run();
+			} catch (RuntimeException e) {
+				IJ.handleException(e);
+			}
+		}
+	}
+
+	/* The horizontal toolbar got another size (added or removed tools) */
+	private static void notifyLayoutListeners() {
+
+		Display display = Display.getDefault();
+		if (display.getThread() == Thread.currentThread())
+			runLayoutListeners();
+		else
+			display.asyncExec(Toolbar::runLayoutListeners);
+	}
+
+	/* The new size of the toolbar, the status bar and (standalone) the ImageJ window */
+	private void applyLayout() {
+
+		init();
+		ImageJ ij = IJ.getInstance();
+		if (ij != null)
+			ij.updateStatusBarLayout();
+		redraw();
+		Composite composite = getParent();
+		composite.layout(true, true);
+		if (composite.getParent() != null)
+			composite.getParent().layout(true, true);
+		Shell shell = getShell();
+		if (ij != null && shell == ij.getShell()) {
+			if (vertical)
+				shell.setSize(shell.computeSize(SWT.DEFAULT, SWT.DEFAULT));
+			else {
+				shell.pack();
+				shell.setSize(ps.width + 30, 130);
+			}
+		}
 	}
 
 	/* Recreate the popup menus if the shell has been disposed or the toolbar was moved to another shell! */
@@ -541,10 +733,13 @@ public class Toolbar extends org.eclipse.swt.widgets.Canvas implements PaintList
 			int last = getNumTools() - 1;
 			try {
 				GCDraw.setColor(gc, gray);
-				GCDraw.fillRect(gc, 0, 0, getSize().x, buttonHeight + 1);
+				GCDraw.fillRect(gc, 0, 0, getSize().x, vertical ? getSize().y : buttonHeight + 1);
 				/* One background for the built-in and the macro tools (with the gap between them) */
 				int x0 = buttonX(RECTANGLE);
-				grouped = buttonPainter.paintGroup(gc, x0, 1, buttonX(last) + buttonWidth - x0, buttonHeight - 1, darkTheme);
+				if (vertical)
+					grouped = buttonPainter.paintGroup(gc, x0, 1, columns * buttonWidth, slot(toolIndex(last)).y + buttonHeight - 1 + extraHeight, darkTheme);
+				else
+					grouped = buttonPainter.paintGroup(gc, x0, 1, buttonX(last) + buttonWidth - x0, buttonHeight - 1, darkTheme);
 			} catch (RuntimeException e) {
 				grouped = false;
 			}
@@ -563,10 +758,7 @@ public class Toolbar extends org.eclipse.swt.widgets.Canvas implements PaintList
 	/* The left edge of the button of a tool */
 	private int buttonX(int tool) {
 
-		int x = toolIndex(tool) * buttonWidth + 1 * scale;
-		if (tool >= CUSTOM1)
-			x -= buttonWidth - gapSize;
-		return x;
+		return slot(toolIndex(tool)).x;
 	}
 
 	private void drawAllButtons(GC gc) {
@@ -616,10 +808,9 @@ public class Toolbar extends org.eclipse.swt.widgets.Canvas implements PaintList
 			if ((tool == POLYLINE && lineType != POLYLINE) || (tool == FREELINE && lineType != FREELINE))
 				return;
 		}
-		int index = toolIndex(tool);
-		int x = index * buttonWidth + 1 * scale;
-		if (tool >= CUSTOM1)
-			x -= buttonWidth - gapSize;
+		org.eclipse.swt.graphics.Point position = slot(toolIndex(tool));
+		int x = position.x;
+		int y0 = position.y;
 		Color[] colors = null;
 		if (toolColors != null && tool < CUSTOM1 && tool != UNUSED) {
 			try {
@@ -643,20 +834,20 @@ public class Toolbar extends org.eclipse.swt.widgets.Canvas implements PaintList
 		if (tool != UNUSED) {
 			if (grouped) {
 				try {
-					buttonPainter.paint(gc, x, 1, buttonWidth, buttonHeight - 1, tool, down[tool], darkTheme, outline);
+					buttonPainter.paint(gc, x, y0 + 1, buttonWidth, buttonHeight - 1, tool, down[tool], darkTheme, outline);
 				} catch (RuntimeException e) {
 					/* The group background only */
 				}
 			} else if (buttonPainter != null) {
 				GCDraw.setColor(gc, gray);
-				GCDraw.fillRect(gc, x, 0, buttonWidth, buttonHeight);
+				GCDraw.fillRect(gc, x, y0, buttonWidth, buttonHeight);
 				try {
-					buttonPainter.paint(gc, x, 1, buttonWidth, buttonHeight - 1, tool, down[tool], darkTheme, outline);
+					buttonPainter.paint(gc, x, y0 + 1, buttonWidth, buttonHeight - 1, tool, down[tool], darkTheme, outline);
 				} catch (RuntimeException e) {
-					fill3DRect(gc, x, 1, buttonWidth, buttonHeight - 1, !down[tool]);
+					fill3DRect(gc, x, y0 + 1, buttonWidth, buttonHeight - 1, !down[tool]);
 				}
 			} else
-				fill3DRect(gc, x, 1, buttonWidth, buttonHeight - 1, !down[tool]);
+				fill3DRect(gc, x, y0 + 1, buttonWidth, buttonHeight - 1, !down[tool]);
 		}
 		Color defaultColor = toolColor;
 		toolColor = outline;
@@ -670,12 +861,10 @@ public class Toolbar extends org.eclipse.swt.widgets.Canvas implements PaintList
 	/* The icon of a tool (in the outline color, the shape filled if a fill color is given) */
 	private void drawTool(GC gc, int tool, Color fill) {
 
-		int index = toolIndex(tool);
+		org.eclipse.swt.graphics.Point position = slot(toolIndex(tool));
 		GCDraw.setColor(gc, toolColor);
-		int x = index * buttonWidth + offset;
-		if (tool >= CUSTOM1)
-			x -= buttonWidth - gapSize;
-		int y = offset + extraHeight / 2;
+		int x = position.x - 1 * scale + offset;
+		int y = position.y + offset + (vertical ? 0 : extraHeight / 2);
 		if (dscale == 1.3) {
 			x++;
 			y++;
@@ -1839,7 +2028,12 @@ public class Toolbar extends org.eclipse.swt.widgets.Canvas implements PaintList
 
 		if (x > buttonWidth * 12 + gapSize)
 			x -= gapSize;
-		int index = x / buttonWidth;
+		return toolForIndex(x / buttonWidth);
+	}
+
+	// Returns the tool at a toolbar position (custom tools: position after the gap)
+	private int toolForIndex(int index) {
+
 		switch (index) {
 		case 0:
 			return RECTANGLE;
@@ -1967,10 +2161,9 @@ public class Toolbar extends org.eclipse.swt.widgets.Canvas implements PaintList
 		ensurePopupMenus();
 		boolean disablePopup = false;
 		org.eclipse.swt.graphics.Point ev = this.toDisplay(e.x, e.y);
-		int x = e.x;
-		if (inGap(x))
+		final int newTool = toolAt(e.x, e.y);
+		if (newTool < 0)
 			return;
-		final int newTool = toolID(x);
 		if (newTool == getNumTools() - 1) {
 			showSwitchPopupMenu(e);
 			return;
@@ -2133,6 +2326,7 @@ public class Toolbar extends org.eclipse.swt.widgets.Canvas implements PaintList
 		addItem("Restore Startup Tools");
 		addItem("Remove Custom Tools");
 		addItem("Help...");
+		addLayoutItems();
 		// add(ovalPopup);
 		if (IJ.isMacOSX())
 			IJ.wait(10);
@@ -2217,6 +2411,18 @@ public class Toolbar extends org.eclipse.swt.widgets.Canvas implements PaintList
 		item.setText(name);
 		item.setData("ActionCommand", "Plugin Tool");
 		item.setSelection(name.equals(currentSet));
+	}
+
+	/* Changed for SWT: the vertical toolbar (two columns) */
+	private void addLayoutItems() {
+
+		if (!isVerticalAvailable() && !vertical)
+			return;
+		new org.eclipse.swt.widgets.MenuItem(switchPopup, SWT.SEPARATOR);
+		org.eclipse.swt.widgets.MenuItem verticalItem = new org.eclipse.swt.widgets.MenuItem(switchPopup, SWT.CHECK);
+		verticalItem.setText("Vertical Toolbar");
+		verticalItem.setSelection(vertical);
+		verticalItem.addListener(SWT.Selection, e -> setVertical(verticalItem.getSelection()));
 	}
 
 	private void addItem(String name) {
@@ -2418,11 +2624,16 @@ public class Toolbar extends org.eclipse.swt.widgets.Canvas implements PaintList
 			Shell shell = IJ.getInstance().getShell();
 			ps = new Dimension(buttonWidth * NUM_BUTTONS - (BUTTON_WIDTH - gapSize) + nExtraTools * BUTTON_WIDTH,
 					buttonHeight);
+			if (vertical) {
+				layoutChanged();
+				shell = null;
+			}
 			/* Using fixed values for SWT. Only the width is calculated + 30 px! */
 			if (shell != null && !shell.isDisposed()) {
 				shell.setSize(ps.width + 30, 130);
 				redraw();
 				shell.layout();
+				notifyLayoutListeners();
 			}
 		}
 	}
@@ -2578,11 +2789,11 @@ public class Toolbar extends org.eclipse.swt.widgets.Canvas implements PaintList
 
 	public void mouseMoved(org.eclipse.swt.events.MouseEvent e) {
 
-		int x = e.x;
-		if (inGap(x))
+		int tool = toolAt(e.x, e.y);
+		if (tool < 0)
 			IJ.showStatus("");
 		else
-			showMessage(toolID(x));
+			showMessage(tool);
 	}
 
 	/**
@@ -2613,10 +2824,15 @@ public class Toolbar extends org.eclipse.swt.widgets.Canvas implements PaintList
 			ps = new Dimension(buttonWidth * NUM_BUTTONS - (buttonWidth - gapSize) + nExtraTools * buttonWidth,
 					buttonHeight);
 			Shell shell = IJ.getInstance().getShell();
+			if (vertical) {
+				layoutChanged();
+				shell = null;
+			}
 			/* Using fixed values for SWT. Only the width is calculated + 30 px! */
 			if (shell != null && !shell.isDisposed()) {
 				shell.setSize(ps.width + 30, 130);
 				shell.layout();
+				notifyLayoutListeners();
 			}
 			tool = getNumTools() - 2;
 		}
