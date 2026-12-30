@@ -161,7 +161,6 @@ public class GaussianBlur implements ExtendedPlugInFilter, DialogListener {
 		double sigmaX = sigmaScaled ? sigma / imp.getCalibration().pixelWidth : sigma;
 		double sigmaY = sigmaScaled ? sigma / imp.getCalibration().pixelHeight : sigma;
 		double accuracy = (ip instanceof ByteProcessor || ip instanceof ColorProcessor) ? 0.002 : 0.0002;
-		Rectangle roi = ip.getRoi();
 		blurGaussian(ip, sigmaX, sigmaY, accuracy);
 	}
 
@@ -216,8 +215,8 @@ public class GaussianBlur implements ExtendedPlugInFilter, DialogListener {
 	public void blurGaussian(ImageProcessor ip, double sigmaX, double sigmaY, double accuracy) {
 
 		boolean hasRoi = ip.getRoi().height != ip.getHeight() && sigmaX > 0 && sigmaY > 0;
-		if(hasRoi && !calledAsPlugin)
-			ip.snapshot();
+		if(hasRoi && (!calledAsPlugin || ip.getSnapshotPixels() == null))
+			ip.snapshot(); // as a plugin, no snapshot if the selection was made while the (nonblocking) dialog was open
 		if(nPasses <= 1)
 			nPasses = ip.getNChannels() * (sigmaX > 0 && sigmaY > 0 ? 2 : 1);
 		if(ip instanceof DoubleProcessor) { // 64 bit: in double precision, no float detour

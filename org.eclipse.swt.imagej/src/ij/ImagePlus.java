@@ -120,7 +120,8 @@ public class ImagePlus implements ImageObserver, Measurements, Cloneable {
 	protected boolean compositeImage;
 	protected int width;
 	protected int height;
-	protected boolean locked;
+	protected volatile boolean locked;
+	private final Object lockSync = new Object(); // guards locked, lockedCount, lockingThread; not 'this' (used by setSlice etc.)
 	private int lockedCount;
 	private Thread lockingThread;
 	protected int nChannels = 1;
@@ -143,7 +144,7 @@ public class ImagePlus implements ImageObserver, Measurements, Cloneable {
 	private long startTime;
 	private Calibration calibration;
 	private static Calibration globalCalibration;
-	private boolean activated;
+	private volatile boolean activated; // set in the user interface thread, read by waitTillActivated
 	private boolean ignoreFlush;
 	private boolean errorLoadingImage;
 	private static ImagePlus clipboard;
@@ -273,7 +274,7 @@ public class ImagePlus implements ImageObserver, Measurements, Cloneable {
 	 * status bar, and returns false if the image is already locked by another
 	 * thread.
 	 */
-	public synchronized boolean lock() {
+	public boolean lock() {
 
 		return lock(true);
 	}
@@ -282,38 +283,39 @@ public class ImagePlus implements ImageObserver, Measurements, Cloneable {
 	 * Similar to lock, but doesn't beep and display an error message if the attempt
 	 * to lock the image fails.
 	 */
-	public synchronized boolean lockSilently() {
+	public boolean lockSilently() {
 
 		return lock(false);
 	}
 
-	private synchronized boolean lock(boolean loud) {
+	private boolean lock(boolean loud) {
 
-		if(locked) {
-			if(Thread.currentThread() == lockingThread) {
+		Thread otherThread;
+		synchronized(lockSync) {
+			if(!locked) {
+				locked = true; // we could use 'lockedCount instead, but subclasses might use
+				lockedCount = 1;
+				lockingThread = Thread.currentThread();
+				if(win instanceof StackWindow)
+					((StackWindow)win).setSlidersEnabled(false); // not waited for (asynchronous); inside to keep the order
+				if(IJ.debugMode)
+					IJ.log(title + ": locked" + (loud ? "" : "silently") + " by " + Thread.currentThread().getName());
+				return true;
+			} else if(Thread.currentThread() == lockingThread) {
 				lockedCount++; // allow locking multiple times by the same thread
 				return true;
-			} else {
-				if(loud) {
-					IJ.beep();
-					IJ.showStatus("\"" + title + "\" is locked");
-					if(IJ.debugMode)
-						IJ.log(title + " is locked by " + lockingThread + "; refused locking by " + Thread.currentThread().getName());
-					if(IJ.macroRunning())
-						IJ.wait(500);
-				}
-				return false;
 			}
-		} else {
-			locked = true; // we could use 'lockedCount instead, but subclasses might use
-			lockedCount = 1;
-			lockingThread = Thread.currentThread();
-			if(win instanceof StackWindow)
-				((StackWindow)win).setSlidersEnabled(false);
-			if(IJ.debugMode)
-				IJ.log(title + ": locked" + (loud ? "" : "silently") + " by " + Thread.currentThread().getName());
-			return true;
+			otherThread = lockingThread;
 		}
+		if(loud) { // locked by another thread; not synchronized: may take some time
+			IJ.beep();
+			IJ.showStatus("\"" + title + "\" is locked");
+			if(IJ.debugMode)
+				IJ.log(title + " is locked by " + otherThread + "; refused locking by " + Thread.currentThread().getName());
+			if(IJ.macroRunning())
+				IJ.wait(500);
+		}
+		return false;
 	}
 
 	/**
@@ -321,18 +323,20 @@ public class ImagePlus implements ImageObserver, Measurements, Cloneable {
 	 * current thread, it gets unlocked only after as many unlock operations as
 	 * there were previous lock operations.
 	 */
-	public synchronized void unlock() {
+	public void unlock() {
 
-		if(Thread.currentThread() == lockingThread && lockedCount > 1)
-			lockedCount--;
-		else {
-			locked = false;
-			lockedCount = 0;
-			lockingThread = null;
-			if(win instanceof StackWindow)
-				((StackWindow)win).setSlidersEnabled(true);
-			if(IJ.debugMode)
-				IJ.log(title + ": unlocked");
+		synchronized(lockSync) {
+			if(Thread.currentThread() == lockingThread && lockedCount > 1)
+				lockedCount--;
+			else {
+				locked = false;
+				lockedCount = 0;
+				lockingThread = null;
+				if(win instanceof StackWindow)
+					((StackWindow)win).setSlidersEnabled(true); // not waited for (asynchronous); inside to keep the order
+				if(IJ.debugMode)
+					IJ.log(title + ": unlocked");
+			}
 		}
 	}
 
@@ -345,7 +349,9 @@ public class ImagePlus implements ImageObserver, Measurements, Cloneable {
 	/** Returns 'true' if the image was locked on another thread. */
 	public boolean isLockedByAnotherThread() {
 
-		return locked && Thread.currentThread() != lockingThread;
+		synchronized(lockSync) {
+			return locked && Thread.currentThread() != lockingThread;
+		}
 	}
 
 	/*
@@ -1560,6 +1566,8 @@ public class ImagePlus implements ImageObserver, Measurements, Cloneable {
 	 */
 	public ImageProcessor getProcessor() {
 
+		ImageProcessor ip = this.ip; // local copies: the image may be closed (flushed) in another thread
+		Roi roi = this.roi;
 		if(ip == null)
 			return null;
 		if(roi != null && roi.isArea())
@@ -1815,6 +1823,7 @@ public class ImagePlus implements ImageObserver, Measurements, Cloneable {
 
 		if(title == null)
 			return;
+		ImageWindow win = this.win; // local copy, the window may be closed in another thread
 		if(win != null) {
 			if(ij != null)
 				Menus.updateWindowMenuItem(this, this.title, title);
@@ -2019,6 +2028,13 @@ public class ImagePlus implements ImageObserver, Measurements, Cloneable {
 
 	void verifyDimensions() {
 
+		if(stack != null && stack.size() == 0)
+			return; // transient state, e.g. while StackProcessor.rotateRight moves the slices to a new stack
+		synchronized(lockSync) {
+			if(locked && lockingThread != null && lockingThread != Thread.currentThread())
+				return; // another thread may be modifying the stack (e.g. Image>Transform>Rotate 90 Degrees);
+						// 'fixing' the dimensions now (e.g. when painting the window) would make them wrong permanently
+		}
 		int stackSize = getImageStackSize();
 		if(nSlices == 1) {
 			if(nChannels > 1 && nFrames == 1)
@@ -3421,8 +3437,15 @@ public class ImagePlus implements ImageObserver, Measurements, Cloneable {
 	public synchronized void flush() {
 
 		notifyListeners(CLOSED);
-		if(locked || ignoreFlush)
-			return;
+		synchronized(lockSync) { // no lock() while flushing
+			if(locked || ignoreFlush)
+				return;
+			flush2();
+		}
+	}
+
+	private void flush2() {
+
 		/*
 		 * ip's own cached imageSwt (built by e.g. ColorProcessor.createImageSwt()) is a separate
 		 * native Image from imgSwt below - just nulling "ip" drops this ImagePlus's reference to

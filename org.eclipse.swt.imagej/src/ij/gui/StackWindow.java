@@ -363,8 +363,32 @@ public class StackWindow extends ImageWindow
 			slice = (t - 1) * nChannels * nSlices + (z - 1) * nChannels + c;
 			notify();
 		}
-		if (!running)
+		if (!running && !imp.isLocked())
 			syncWindows(e.getSource());
+	}
+
+	/**
+	 * Sets the sliders to the current position of the image, e.g. after a slider
+	 * was moved but the image is locked. The sliders are updated in the user
+	 * interface thread (possibly later).
+	 */
+	private void resetSliders() {
+
+		if (hyperStack) {
+			c = imp.getChannel();
+			z = imp.getSlice();
+			t = imp.getFrame();
+		} else
+			z = imp.getCurrentSlice();
+		final int c2 = c, z2 = z, t2 = t;
+		inUiThread(() -> {
+			if (cSelector != null && !cSelector.isDisposed())
+				cSelector.setSelection(c2);
+			if (zSelector != null && !zSelector.isDisposed())
+				zSelector.setSelection(z2);
+			if (tSelector != null && !tSelector.isDisposed())
+				tSelector.setSelection(t2);
+		});
 	}
 
 	/* Minor changes for SWT! */
@@ -499,10 +523,14 @@ public class StackWindow extends ImageWindow
 				if (s != imp.getCurrentSlice()) {
 					/* Changed for SWT. Wrap for SWT in Runnable! */
 					Display.getDefault().syncExec(() -> {
-
-						imp.updatePosition(c, z, t);
-						setSlice(imp, s);
-
+						if (imp.isLocked()) { // e.g. by a filter: no slice change, sliders back to the image position
+							IJ.beep();
+							IJ.showStatus("Image is locked");
+							resetSliders();
+						} else {
+							imp.updatePosition(c, z, t);
+							setSlice(imp, s);
+						}
 					});
 				}
 			}

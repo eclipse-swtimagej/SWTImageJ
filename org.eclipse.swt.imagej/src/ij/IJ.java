@@ -148,8 +148,8 @@ public class IJ {
 	private static Vector eventListeners = new Vector();
 	private static String lastErrorMessage;
 	private static Properties properties;
-	private static DecimalFormat[] df;
-	private static DecimalFormat[] sf;
+	private static DecimalFormat[] df; // for d2s
+	private static DecimalFormat[] sf; // for d2s, scientific notation
 	private static DecimalFormatSymbols dfs;
 	private static boolean trustManagerCreated;
 	private static String smoothMacro;
@@ -191,6 +191,16 @@ public class IJ {
 		df[8] = new DecimalFormat("0.00000000", dfs);
 		df[9] = new DecimalFormat("0.000000000", dfs);
 		df[0].setRoundingMode(RoundingMode.HALF_UP);
+		sf = new DecimalFormat[10]; // scientific notation; sf[0] is unused
+		sf[1] = new DecimalFormat("0.0E0", dfs);
+		sf[2] = new DecimalFormat("0.00E0", dfs);
+		sf[3] = new DecimalFormat("0.000E0", dfs);
+		sf[4] = new DecimalFormat("0.0000E0", dfs);
+		sf[5] = new DecimalFormat("0.00000E0", dfs);
+		sf[6] = new DecimalFormat("0.000000E0", dfs);
+		sf[7] = new DecimalFormat("0.0000000E0", dfs);
+		sf[8] = new DecimalFormat("0.00000000E0", dfs);
+		sf[9] = new DecimalFormat("0.000000000E0", dfs);
 	}
 
 	static void init(ImageJ imagej) {
@@ -684,7 +694,7 @@ public class IJ {
 
 	private static void showResults() {
 
-		TextWindow resultsWindow = new TextWindow("Results", "", 400, 250);
+		TextWindow resultsWindow = TextWindow.newTableWindow("Results", 400, 250);
 		textPanel = resultsWindow.getTextPanel();
 		textPanel.setResultsTable(Analyzer.getResultsTable());
 	}
@@ -693,6 +703,8 @@ public class IJ {
 
 		if(s == null)
 			return;
+		if(logPanel == null && (s.equals("\\Close") || s.equals("\\Closed")))
+			return; // no Log window: do not create one just to close it
 		if(logPanel == null && ij != null) {
 			TextWindow logWindow = new TextWindow("Log", "", 400, 250);
 			logPanel = logWindow.getTextPanel();
@@ -1221,35 +1233,15 @@ public class IJ {
 			return "" + n;
 		if(n == Float.MAX_VALUE) // divide by 0 in FloatProcessor
 			return "3.4e38";
-		double np = n;
-		if(n < 0.0)
-			np = -n;
-		if(decimalPlaces < 0)
-			synchronized(IJ.class) {
-				decimalPlaces = -decimalPlaces;
-				if(decimalPlaces > 9)
-					decimalPlaces = 9;
-				if(sf == null) {
-					if(dfs == null)
-						dfs = new DecimalFormatSymbols(Locale.US);
-					sf = new DecimalFormat[10];
-					sf[1] = new DecimalFormat("0.0E0", dfs);
-					sf[2] = new DecimalFormat("0.00E0", dfs);
-					sf[3] = new DecimalFormat("0.000E0", dfs);
-					sf[4] = new DecimalFormat("0.0000E0", dfs);
-					sf[5] = new DecimalFormat("0.00000E0", dfs);
-					sf[6] = new DecimalFormat("0.000000E0", dfs);
-					sf[7] = new DecimalFormat("0.0000000E0", dfs);
-					sf[8] = new DecimalFormat("0.00000000E0", dfs);
-					sf[9] = new DecimalFormat("0.000000000E0", dfs);
-				}
-				return sf[decimalPlaces].format(n); // use scientific notation
-			}
-		if(decimalPlaces < 0)
-			decimalPlaces = 0;
+		boolean scientific = decimalPlaces < 0;
+		if(scientific)
+			decimalPlaces = -decimalPlaces;
 		if(decimalPlaces > 9)
 			decimalPlaces = 9;
-		return df[decimalPlaces].format(n);
+		DecimalFormat format = scientific ? sf[decimalPlaces] : df[decimalPlaces];
+		synchronized(format) { // DecimalFormat is not thread-safe
+			return format.format(n);
+		}
 	}
 
 	/**
@@ -1321,6 +1313,26 @@ public class IJ {
 	public static boolean shiftKeyDown() {
 
 		return shiftDown;
+	}
+
+	/**
+	 * Aborts the running task as the Escape key does: plugins which check
+	 * escapePressed() stop, the running macro is aborted and an animation of the
+	 * current image ends. May be called from any thread (e.g., by a cancel button
+	 * of an application which embeds ImageJ, see ij.swt.ImageJHost#showProgress).
+	 */
+	public static void abortTask() {
+
+		setKeyDown(SWT.ESC);
+		ImagePlus imp = WindowManager.getCurrentImage();
+		ImageWindow win = imp != null ? imp.getWindow() : null;
+		if(win != null) {
+			win.running = false;
+			win.running2 = false;
+		}
+		if(!Thread.currentThread().getName().endsWith("Macro$"))
+			Macro.abort(); // the abort flag (in a macro thread it would throw)
+		Interpreter.abort();
 	}
 
 	/*
@@ -1921,20 +1933,22 @@ public class IJ {
 				// win.setState(Frame.NORMAL);
 				WindowManager.setWindow(win);
 			}
+			if(Display.getCurrent() != null) { // activation happens in the user interface thread; we cannot wait for it here
+				if(win != null)
+					WindowManager.setCurrentWindow(win);
+				return;
+			}
 			long start = System.currentTimeMillis();
-			// timeout after 1 second unless current thread is event dispatch thread
-			String thread = Thread.currentThread().getName();
-			int timeout = thread != null && thread.indexOf("EventQueue") != -1 ? 0 : 1000;
-			if(IJ.isMacOSX() && IJ.isJava18() && timeout > 0)
-				timeout = 250; // work around OS X/Java 8 window activation bug
+			int timeout = 1000;
 			while(true) {
 				wait(10);
 				imp = WindowManager.getCurrentImage();
 				if(imp != null && imp.getID() == id)
 					return; // specified image is now active
-				if((System.currentTimeMillis() - start) > timeout && win != null) {
-					WindowManager.setCurrentWindow(win);
-					return;
+				if((System.currentTimeMillis() - start) > timeout) {
+					if(win != null)
+						WindowManager.setCurrentWindow(win);
+					return; // (previously, without a window, this was an endless loop)
 				}
 			}
 		}
@@ -1952,7 +1966,9 @@ public class IJ {
 			return;
 		}
 		long start = System.currentTimeMillis();
-		while(System.currentTimeMillis() - start < 3000) { // 3 sec timeout
+		// 3 sec timeout for windows that are being opened; no waiting in the user interface thread (would block the GUI)
+		int timeout = Display.getCurrent() != null ? 0 : 3000;
+		do {
 			Object win = WindowManager.getWindow(title);
 			if(win != null && !(win instanceof ImageWindow)) {
 				Object window = (Object)win;
@@ -1970,13 +1986,19 @@ public class IJ {
 					}
 				}
 			}
-			wait(10);
-		}
+			if(timeout > 0)
+				wait(10);
+		} while(System.currentTimeMillis() - start < timeout);
 		error("Macro Error", "No window with the title \"" + title + "\" found.");
 	}
 
 	static void selectWindow(Object win) {
 
+		if(win instanceof TextWindow tw && tw.isProvidedView()) { // a text window displayed in a view
+			tw.showWindow();
+			WindowManager.setWindow(win);
+			return;
+		}
 		if(win instanceof WindowSwt) {
 			Display.getDefault().syncExec(() -> {
 				org.eclipse.swt.widgets.Shell shell = ((WindowSwt)win).getShell();
@@ -1987,6 +2009,10 @@ public class IJ {
 			// ((Frame) win).setState(Frame.NORMAL);
 		} else
 			((Dialog)win).toFront();
+		if(Display.getCurrent() != null) { // activation happens in the user interface thread; we cannot wait for it here
+			WindowManager.setWindow(win);
+			return;
+		}
 		long start = System.currentTimeMillis();
 		while(true) {
 			wait(10);

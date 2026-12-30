@@ -125,19 +125,31 @@ public class WindowManager {
 			tempImageTable.put(thread, img);
 	}
 
+	/**
+	 * Returns a snapshot of the image window list. Use this instead of
+	 * imageList.size() and imageList.get(i), which are not thread-safe when
+	 * combined: another thread may remove a window in between.
+	 */
+	private static ImageWindow[] getImageWindows() {
+
+		return (ImageWindow[])imageList.toArray(new ImageWindow[0]); // Vector.toArray is synchronized
+	}
+
 	/** Returns the active ImagePlus. */
 	private static ImagePlus getActiveImage() {
 
-		if(currentWindow != null)
-			return currentWindow.getImagePlus();
-		else if(frontWindow != null && (frontWindow instanceof ImageWindow))
-			return frontWindow != null ? ((ImageWindow)frontWindow).getImagePlus() : null;
-		else if(imageList.size() > 0) {
+		ImageWindow cWindow = currentWindow; // local copies: other threads may change the fields
+		Object fWindow = frontWindow;
+		if(cWindow != null)
+			return cWindow.getImagePlus();
+		else if(fWindow instanceof ImageWindow)
+			return ((ImageWindow)fWindow).getImagePlus();
+		ImageWindow[] windows = getImageWindows();
+		if(windows.length > 0) {
 			ImagePlus imp = getFocusManagerActiveImage();
 			if(imp != null)
 				return imp;
-			ImageWindow win = (ImageWindow)imageList.get(imageList.size() - 1);
-			return win.getImagePlus();
+			return windows[windows.length - 1].getImagePlus();
 		} else
 			return Interpreter.getLastBatchModeImage();
 	}
@@ -200,16 +212,15 @@ public class WindowManager {
 	 */
 	public synchronized static int[] getIDList() {
 
-		int nWindows = imageList.size();
+		ImageWindow[] windows = getImageWindows();
+		int nWindows = windows.length;
 		int[] batchModeImages = Interpreter.getBatchModeImageIDs();
 		int nBatchImages = batchModeImages.length;
 		if((nWindows + nBatchImages) == 0)
 			return null;
 		int[] list = new int[nWindows + nBatchImages];
-		for(int i = 0; i < nWindows; i++) {
-			ImageWindow win = (ImageWindow)imageList.get(i);
-			list[i] = win.getImagePlus().getID();
-		}
+		for(int i = 0; i < nWindows; i++)
+			list[i] = windows[i].getImagePlus().getID();
 		int index = 0;
 		for(int i = nWindows; i < nWindows + nBatchImages; i++)
 			list[i] = batchModeImages[index++];
@@ -316,9 +327,9 @@ public class WindowManager {
 		if(imp2 != null)
 			return imp2;
 		ImagePlus imp = null;
-		for(int i = 0; i < imageList.size(); i++) {
-			ImageWindow win = (ImageWindow)imageList.get(i);
-			imp2 = win.getImagePlus();
+		ImageWindow[] windows = getImageWindows();
+		for(int i = 0; i < windows.length; i++) {
+			imp2 = windows[i].getImagePlus();
 			if(imageID == imp2.getID()) {
 				imp = imp2;
 				break;
@@ -345,9 +356,10 @@ public class WindowManager {
 			else
 				return list[n - 1];
 		} else {
-			if(n > imageList.size())
+			ImageWindow[] windows = getImageWindows();
+			if(n > windows.length)
 				return 0;
-			ImageWindow win = (ImageWindow)imageList.get(n - 1);
+			ImageWindow win = windows[n - 1];
 			if(win != null)
 				return win.getImagePlus().getID();
 			else
@@ -436,10 +448,9 @@ public class WindowManager {
 
 		if(name == null)
 			return false;
-		int n = imageList.size();
-		for(int i = 0; i < n; i++) {
-			ImageWindow win = (ImageWindow)imageList.get(i);
-			String name2 = win.getImagePlus().getTitle();
+		ImageWindow[] windows = getImageWindows();
+		for(int i = 0; i < windows.length; i++) {
+			String name2 = windows[i].getImagePlus().getTitle();
 			if(name.equals(name2))
 				return true;
 		}
@@ -606,8 +617,9 @@ public class WindowManager {
 	private static boolean closeAllWindows2() {
 
 		Prefs.closingAll = true;
-		while(imageList.size() > 0) {
-			if(!((ImageWindow)imageList.get(0)).close()) {
+		ImageWindow[] windows;
+		while((windows = getImageWindows()).length > 0) {
+			if(!windows[0].close()) {
 				Prefs.closingAll = false;
 				return false;
 			}
@@ -665,17 +677,19 @@ public class WindowManager {
 
 		if(IJ.debugMode)
 			IJ.log("putBehind");
-		if(imageList.size() < 1 || currentWindow == null)
+		ImageWindow[] windows = getImageWindows();
+		ImageWindow cWindow = currentWindow;
+		if(windows.length < 1 || cWindow == null)
 			return;
-		int index = imageList.indexOf(currentWindow);
+		int index = imageList.indexOf(cWindow);
 		ImageWindow win = null;
 		int count = 0;
 		do {
 			index--;
-			if(index < 0)
-				index = imageList.size() - 1;
-			win = (ImageWindow)imageList.get(index);
-			if(++count == imageList.size())
+			if(index < 0 || index >= windows.length)
+				index = windows.length - 1;
+			win = windows[index];
+			if(++count == windows.length)
 				return;
 		} while(win instanceof HistogramWindow || win instanceof PlotWindow);
 		if(win == null)
@@ -833,8 +847,9 @@ public class WindowManager {
 
 	public static void showList() {
 
-		for(int i = 0; i < imageList.size(); i++) {
-			ImageWindow win = (ImageWindow)imageList.get(i);
+		ImageWindow[] windows = getImageWindows();
+		for(int i = 0; i < windows.length; i++) {
+			ImageWindow win = windows[i];
 			ImagePlus imp = win.getImagePlus();
 			IJ.log(i + " " + imp.getTitle() + (win == currentWindow ? "*" : "") + " " + imp.getID());
 		}
@@ -869,6 +884,8 @@ public class WindowManager {
 				if(!shell.isDisposed() && shell.isVisible())
 					shell.setActive();
 			});
+		} else if(fram instanceof ij.text.TextWindow tw && tw.isProvidedView()) {
+			tw.showWindow(); // a text window displayed in a view
 		} else if(fram instanceof WindowSwt) {
 			SwtEnqueuer.run(() -> {
 				Shell shell = ((WindowSwt)fram).getShell();

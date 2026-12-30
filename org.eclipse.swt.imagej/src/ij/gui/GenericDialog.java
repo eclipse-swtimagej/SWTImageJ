@@ -2380,7 +2380,15 @@ public class GenericDialog implements WindowSwt, org.eclipse.swt.events.ModifyLi
 	/** Returns 'true' if this dialog has a "Preview" checkbox and it is enabled. */
 	public boolean isPreviewActive() {
 
-		return previewCheckbox != null && previewCheckbox.getSelection();
+		Button cb = previewCheckbox; // local copy, may be called from any thread
+		if(cb == null || cb.isDisposed())
+			return false;
+		Display display = cb.getDisplay();
+		if(display.getThread() == Thread.currentThread())
+			return cb.getSelection();
+		boolean[] active = new boolean[1];
+		display.syncExec(() -> active[0] = !cb.isDisposed() && cb.getSelection()); // widgets only in the UI thread
+		return active[0];
 	}
 
 	/**

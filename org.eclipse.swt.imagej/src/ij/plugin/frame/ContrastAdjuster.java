@@ -35,7 +35,9 @@ import ij.Undo;
 import ij.WindowManager;
 import ij.gui.GUI;
 import ij.gui.GenericDialog;
+import ij.gui.ImageWindow;
 import ij.gui.Roi;
+import ij.gui.StackWindow;
 import ij.gui.YesNoCancelDialog;
 import ij.measure.Calibration;
 import ij.measure.ResultsTable;
@@ -376,7 +378,15 @@ public class ContrastAdjuster extends PlugInDialog implements Runnable, Selectio
 			ImagePlus imp = WindowManager.getCurrentImage();
 			if(imp != null) {
 				if(imp.isComposite()) {
-					if(index + 1 <= imp.getNChannels())
+					if(imp.isLockedByAnotherThread()) { // e.g. by a filter: no channel change
+						IJ.beep();
+						IJ.showStatus("Image is locked");
+						int channel = imp.getChannel(); // choice back to the current channel
+						if(channel >= 1 && channel <= choice.getItemCount() && channel <= channelConstants.length) {
+							choice.select(channel - 1);
+							channels = channelConstants[channel - 1];
+						}
+					} else if(index + 1 <= imp.getNChannels())
 						imp.setPosition(index + 1, imp.getSlice(), imp.getFrame());
 					else {
 						choice.select(channelLabels.length - 1);
@@ -445,8 +455,8 @@ public class ContrastAdjuster extends PlugInDialog implements Runnable, Selectio
 			defaultMin = 0;
 			defaultMax = 255;
 		}
-		if(!isRGB(imp)) // RGB: pixels are already as displayed, do not modify them
-			setMinAndMax(imp, min2, max2);
+		if(!isRGB(imp) && imp.getDisplayRangeMin() == min2 && imp.getDisplayRangeMax() == max2) // RGB: pixels are already as displayed, do not modify them
+			setMinAndMax(imp, min2, max2); // (not if another thread, e.g. a macro, has set a new range meanwhile)
 		if(imp.getProcessor() == null)
 			return; // image asynchronously closed
 		min = newRGBImage ? min2 : imp.getDisplayRangeMin();
@@ -984,8 +994,13 @@ public class ContrastAdjuster extends PlugInDialog implements Runnable, Selectio
 			return;
 		int bitDepth = imp.getBitDepth();
 		boolean isRawHistogram = bitDepth == 16 || bitDepth == 32 || bitDepth == 64;
-		double histStart = isRawHistogram ? stats.histMin : 0.0; // 8-bit & RGB: one bin per value 0-255
-		double histBinSize = isRawHistogram ? stats.binSize : 1.0;
+		double histBinSize = isRawHistogram ? stats.binSize : 1.0; // 8-bit & RGB: one bin per value 0-255
+		double histStart = 0.0; // value at the center of bin 0, see ContrastPlot
+		if(isRawHistogram) { // 16-bit, 32-bit, 64-bit: a bin is a value range
+			double centerOffset = bitDepth == 16 ? Math.max(histBinSize - 1.0, 0.0) / 2.0 : // integers v ... v+binSize-1 (or one integer)
+					histBinSize / 2.0; // float: v ... v+binSize
+			histStart = stats.histMin + centerOffset;
+		}
 		// Default histogram color for images without LUT is now defined in the
 		// setHistogram method
 		plot.setHistogram(imp, stats, isLogHist, histStart, histBinSize, isRGB);
@@ -1315,7 +1330,10 @@ public class ContrastAdjuster extends PlugInDialog implements Runnable, Selectio
 			updateScrollBars(null, false);
 			if(isRGB(imp))
 				restoreOutsideMask(imp, ip);
-			if(allChannels) {
+			if(allChannels && imp.isLockedByAnotherThread()) { // e.g. by a filter: no channel change
+				IJ.beep();
+				IJ.showStatus("Image is locked, only the current channel was set");
+			} else if(allChannels) {
 				int channel = imp.getChannel();
 				for(int c = 1; c <= channels; c++) {
 					imp.setPositionWithoutUpdate(c, imp.getSlice(), imp.getFrame());
@@ -1384,7 +1402,7 @@ public class ContrastAdjuster extends PlugInDialog implements Runnable, Selectio
 				if(img2 == null)
 					continue;
 				int nChannels2 = img2.getNChannels();
-				if(img2.isComposite() && img2.getBitDepth() == depth && img2.getID() != id && img2.getNChannels() == nChannels && img2.getWindow() != null) {
+				if(img2.isComposite() && img2.getBitDepth() == depth && img2.getID() != id && img2.getNChannels() == nChannels && img2.getWindow() != null && !img2.isLockedByAnotherThread()) { // channel changes not allowed for locked images
 					int channel = img2.getChannel();
 					for(int c = 1; c <= nChannels; c++) {
 						LUT lut = ((CompositeImage)img).getChannelLut(c);
@@ -1726,8 +1744,13 @@ public class ContrastAdjuster extends PlugInDialog implements Runnable, Selectio
 	public static void update() {
 
 		ContrastAdjuster ca = instance; // local copy: 'instance' may become null in another thread
-		if(ca != null)
-			ca.requestSetup();
+		if(ca == null)
+			return;
+		ImagePlus imp = WindowManager.getCurrentImage();
+		ImageWindow win = imp == null ? null : imp.getWindow();
+		if(win instanceof StackWindow && ((StackWindow)win).getAnimate())
+			return; // no setup (histogram) for each frame of a stack animation
+		ca.requestSetup();
 	}
 
 	@Override
@@ -1752,7 +1775,7 @@ class ContrastPlot extends org.eclipse.swt.widgets.Canvas implements org.eclipse
 	double min = 0;
 	double max = 255;
 	int[] histogram;
-	double histStart, histBinSize; // value of the start of histogram bin 0, bin width (raw)
+	double histStart, histBinSize; // value at the center of histogram bin 0, bin width (raw)
 	int hmax;
 	boolean isRGB;
 	public org.eclipse.swt.graphics.Image os;
@@ -1927,7 +1950,7 @@ class ContrastPlot extends org.eclipse.swt.widgets.Canvas implements org.eclipse
 				int[] columnCount = new int[width + 1]; // highest count of the bins in this column
 				int[] columnBin = new int[width + 1]; // bin with this count (for the color)
 				for(int i = 0; i < 256; i++) {
-					double v = histStart + i * histBinSize; // value at the start of the bin
+					double v = histStart + i * histBinSize; // value at the center of the bin
 					if(!(v >= defaultMin && v <= defaultMax))
 						continue; // not on the x axis of the plot
 					int x = xPosition(v);
@@ -1958,7 +1981,8 @@ class ContrastPlot extends org.eclipse.swt.widgets.Canvas implements org.eclipse
 		}
 		gc.setForeground(ij.swt.Color.black);
 		gc.drawLine(x1, y1, x2, y2);
-		gc.drawLine(x2, height - 5, x2, height);
+		if(!isRGB && max >= defaultMin && max <= defaultMax)
+			gc.drawLine(x2, height - 5, x2, height); // tick mark for 'max', only if inside the plot range
 		gc.drawRectangle(0, 0, width, height);
 	}
 

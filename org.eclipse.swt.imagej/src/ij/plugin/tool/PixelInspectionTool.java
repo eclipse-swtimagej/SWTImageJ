@@ -177,6 +177,7 @@ class PixelInspector extends PlugInFrame
 	int digits; // decimal fraction digits to display
 	boolean expMode; // whether to display the data in exp format
 	ImageCanvas canvas; // the canvas of imp
+	private volatile boolean closed; // set when closed; the background thread terminates
 	Thread bgThread; // thread for output (in the background)
 	org.eclipse.swt.widgets.Label[] labels; // the display fields
 	private org.eclipse.swt.widgets.Label prefsLabel;
@@ -260,12 +261,14 @@ class PixelInspector extends PlugInFrame
 
 	public void close() {
 
+		closed = true;
 		super.close();
 		// getShell().close(); // also does WindowManager.removeWindow(this);
 		// Prefs.saveLocation(PREFS_KEY+"loc", getLocation());
 		removeImageListeners();
 		synchronized (this) { // terminate the background thread
-			bgThread.interrupt();
+			if (bgThread != null)
+				bgThread.interrupt();
 		}
 		instance = null;
 		tool.pi = null;
@@ -284,20 +287,24 @@ class PixelInspector extends PlugInFrame
 		}
 	}
 
-	private void addImageListeners() {
+	/** Returns false and closes the PixelInspector if the image has no window (any more) */
+	private boolean addImageListeners() {
 
 		imp.addImageListener(this);
 		ImageWindow win = imp.getWindow();
-		if (win == null)
+		if (win == null) {
 			close();
+			return false;
+		}
 		canvas = win.getCanvas();
 		canvas.addKeyListener(this);
+		return true;
 	}
 
 	private void removeImageListeners() {
 
 		imp.removeImageListener(this);
-		if (canvas.isDisposed() == false) {
+		if (canvas != null && canvas.isDisposed() == false) {
 			canvas.removeKeyListener(this);
 		}
 	}
@@ -388,14 +395,13 @@ class PixelInspector extends PlugInFrame
 	public void run() {
 
 		boolean doFullUpdate = false;
-		while (true) {
+		while (!closed) {
 			if (doFullUpdate) {
 				setCalibration();
 			}
 			Display.getDefault().syncExec(() -> {
-
-				writeNumbers();
-
+				if (!closed)
+					writeNumbers();
 			});
 			IJ.wait(50);
 			synchronized (this) {
@@ -411,7 +417,7 @@ class PixelInspector extends PlugInFrame
 					nextUpdate = 0;
 				}
 			}
-		} // while (true)
+		} // while (!closed)
 	}
 
 	/** get the surrounding pixels and display them */
@@ -419,7 +425,8 @@ class PixelInspector extends PlugInFrame
 
 		if (imp.getID() != id || imp.getBitDepth() != bitDepth) { // has the image changed?
 			removeImageListeners();
-			addImageListeners();
+			if (!addImageListeners())
+				return; // closed, the image has no window
 			initializeLabels();
 			getShell().pack();
 			id = imp.getID();

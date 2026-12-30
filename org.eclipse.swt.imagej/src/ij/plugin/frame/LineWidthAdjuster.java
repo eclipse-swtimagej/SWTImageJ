@@ -36,6 +36,7 @@ public class LineWidthAdjuster extends PlugInFrame implements PlugIn, Runnable, 
 	boolean setText;
 	static LineWidthAdjuster instance;
 	Thread thread;
+	private String textSetByProgram; // the last text of 'tf' set by setTextFieldText (in the user interface thread only)
 	boolean done;
 	Text tf;
 	Button checkbox;
@@ -121,6 +122,8 @@ public class LineWidthAdjuster extends PlugInFrame implements PlugIn, Runnable, 
 	}
 
 	public synchronized void textValueChanged(ModifyEvent e) {
+		if (tf.getText().equals(textSetByProgram))
+			return; // the event of a setText by the program, possibly with a value that is outdated by now
 		int width = (int) Tools.parseDouble(tf.getText(), -1);
 		// IJ.log(""+width);
 		if (width == -1)
@@ -149,9 +152,10 @@ public class LineWidthAdjuster extends PlugInFrame implements PlugIn, Runnable, 
 					return;
 			}
 			if (setText) {
+				final String text = "" + value;
 				Display.getDefault().syncExec(() -> {
-					tf.setText("" + value);
-
+					if (!tf.isDisposed())
+						setTextFieldText(text);
 				});
 			}
 			setText = false;
@@ -277,16 +281,40 @@ public class LineWidthAdjuster extends PlugInFrame implements PlugIn, Runnable, 
 		}
 	}
 
+	/**
+	 * Sets the text of the text field; the resulting ModifyEvent will be ignored.
+	 * Must be called in the user interface thread.
+	 */
+	private void setTextFieldText(String text) {
+		textSetByProgram = text;
+		tf.setText(text);
+	}
+
+	/**
+	 * Updates the controls according to the current line width and roi. May be
+	 * called from any thread; the controls are updated in the user interface
+	 * thread (possibly later).
+	 */
 	public static void update() {
-		if (instance == null)
+		final LineWidthAdjuster lwa = instance;
+		if (lwa == null)
 			return;
-		instance.checkbox.setSelection(instance.isSplineFit());
-		int sliderWidth = instance.slider.getSelection();
-		int lineWidth = Line.getWidth();
-		if (lineWidth != sliderWidth && lineWidth <= 200) {
-			instance.slider.setSelection(lineWidth);
-			instance.tf.setText("" + lineWidth);
-		}
+		Runnable r = () -> {
+			if (lwa.tf.isDisposed())
+				return;
+			lwa.checkbox.setSelection(lwa.isSplineFit());
+			int sliderWidth = lwa.slider.getSelection();
+			int lineWidth = Line.getWidth();
+			if (lineWidth != sliderWidth && lineWidth <= 200) {
+				lwa.slider.setSelection(lineWidth);
+				lwa.setTextFieldText("" + lineWidth);
+			}
+		};
+		Display display = Display.getDefault();
+		if (display.getThread() == Thread.currentThread())
+			r.run();
+		else
+			display.asyncExec(r);
 	}
 
 	@Override

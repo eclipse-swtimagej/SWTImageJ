@@ -147,8 +147,8 @@ public class ImageJ implements ImageObserver, ShellListener, org.eclipse.swt.eve
 	 * Plugins should call IJ.getVersion() or IJ.getFullVersion() to get the version
 	 * string.
 	 */
-	public static final String VERSION = "1.54u";
-	public static final String BUILD = "11";
+	public static final String VERSION = "1.54v";
+	public static final String BUILD = "1";
 	public static org.eclipse.swt.graphics.Color backgroundColor = new org.eclipse.swt.graphics.Color(237, 237, 237);
 	/** SansSerif, 12-point, plain font. */
 	public static final Font SansSerif12 = new Font("SansSerif", Font.PLAIN, 12);
@@ -226,6 +226,31 @@ public class ImageJ implements ImageObserver, ShellListener, org.eclipse.swt.eve
 	 * (non-standalone) version of ImageJ.
 	 */
 	@SuppressWarnings("removal")
+	private static boolean keyResetInstalled;
+
+	/**
+	 * When the keyboard focus goes to another application (e.g. with alt-tab),
+	 * ImageJ does not get the 'key released' events. Then IJ.altKeyDown() etc.
+	 * would remain true; e.g. a file dropped later would be opened as a TextWindow
+	 * instead of the Editor (as with the alt key down). Thus, the shift, control,
+	 * alt and space keys are set 'up' when the focus leaves the application.
+	 */
+	private void resetKeysWhenFocusLeavesImageJ() {
+
+		if(keyResetInstalled || display == null)
+			return;
+		keyResetInstalled = true;
+		final Display d = display;
+		d.addFilter(SWT.Deactivate, e -> {
+			if(!(e.widget instanceof Shell))
+				return;
+			d.asyncExec(() -> { // after the deactivation: is another shell of this application active?
+				if(!d.isDisposed() && d.getActiveShell() == null)
+					IJ.setKeyUp(IJ.ALL_KEYS); // focus went to another application (or nowhere)
+			});
+		});
+	}
+
 	public ImageJ(int mode) {
 
 		Prefs.setHomeDir(getImageJPath(ImageJ.SWT_MODE));
@@ -302,6 +327,7 @@ public class ImageJ implements ImageObserver, ShellListener, org.eclipse.swt.eve
 		progressBar.addMouseListener(this);
 		/* Set's the instance in ImageJ! */
 		IJ.init(this);
+		resetKeysWhenFocusLeavesImageJ();
 		if(mode != NO_SHOW) {
 			try {
 				setIcon();

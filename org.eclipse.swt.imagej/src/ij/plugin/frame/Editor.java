@@ -1498,16 +1498,16 @@ public class Editor extends PlugInFrame implements WindowSwt, SelectionListener,
 				text = ta.getSelectionText();
 			Interpreter.abort(); // abort any currently running macro
 			if(checkForCurlyQuotes) {
-				// replace curly quotes with standard quotes
-				text = text.replaceAll("\u201C", "\"");
-				text = text.replaceAll("\u201D", "\"");
-				if(start == end)
-					ta.setText(text);
-				else {
-					String text2 = ta.getText();
+				// replace curly quotes with standard quotes; only if there are some
+				// (setText would mark the text as changed and reset the scroll position)
+				String text2 = ta.getText();
+				if(text2.indexOf('\u201C') >= 0 || text2.indexOf('\u201D') >= 0) {
+					text = text.replaceAll("\u201C", "\"");
+					text = text.replaceAll("\u201D", "\"");
 					text2 = text2.replaceAll("\u201C", "\"");
 					text2 = text2.replaceAll("\u201D", "\"");
 					ta.setText(text2);
+					changes = true;
 				}
 				checkForCurlyQuotes = false;
 			}

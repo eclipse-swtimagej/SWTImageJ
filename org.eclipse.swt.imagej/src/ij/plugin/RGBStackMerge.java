@@ -158,7 +158,7 @@ public class RGBStackMerge implements PlugIn {
 				error("The source images or stacks must have the same width and height.");
 				return;
 			}
-			if (createComposite && img.getBitDepth()!=bitDepth) {
+			if (createComposite && img.getBitDepth()!=bitDepth && (img.getBitDepth()==24 || bitDepth==24)) {
 				error("The source images must have the same bit depth.");
 				return;
 			}
@@ -288,6 +288,9 @@ public class RGBStackMerge implements PlugIn {
 			}
 		}
 		images = images2;
+		int bitDepth = 0;		// grayscale images with different bit depth: convert to the highest one
+		for (int i=0; i<channels; i++)
+			bitDepth = Math.max(bitDepth, images[i].getBitDepth());
 		ImageStack[] stacks = new ImageStack[channels];
 		for (int i=0; i<channels; i++) {
 			ImagePlus imp2 = images[i];
@@ -308,7 +311,9 @@ public class RGBStackMerge implements PlugIn {
 				for (int c=0; c<channels; c++) {
 					ImageProcessor ip = stacks[c].getProcessor(index[c]+1);
 					String label = stacks[c].getSliceLabel(index[c]+1);
-					if (keep)
+					if (ip.getBitDepth()!=bitDepth && bitDepth!=24)	// pixel values are kept
+						ip = bitDepth==16 ? ip.convertToShort(false) : bitDepth==64 ? ip.convertToDoubleProcessor() : ip.convertToFloat();
+					else if (keep)
 						ip = ip.duplicate();
 					stack2.addSlice(label, ip);
 					if (keep)

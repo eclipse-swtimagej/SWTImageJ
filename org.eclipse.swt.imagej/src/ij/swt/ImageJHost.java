@@ -45,4 +45,15 @@ public interface ImageJHost {
 	default void showStatus(String message) {
 
 	}
+
+	/**
+	 * Called with the progress of {@link ij.IJ#showProgress(double)} (also in batch
+	 * mode macros): 0 to 1 while a task runs, 1 when it has finished. Called often
+	 * (for each step of a task) and from any thread: the host should update its
+	 * display at most a few times a second. To abort the task (e.g., a cancel
+	 * button of the host) call {@link ij.IJ#abortTask()}.
+	 */
+	default void showProgress(double progress) {
+
+	}
 }

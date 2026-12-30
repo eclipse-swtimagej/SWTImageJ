@@ -85,10 +85,15 @@ public class ProfilePlot {
 				profile = getIrregularProfile(roi, ip, cal);
 			else
 				profile = getWideLineProfile(imp, lineWidth);
-		} else if (averageHorizontally)
-			profile = getRowAverageProfile(roi.getBounds(), cal, ip);
-		else
-			profile = getColumnAverageProfile(roi.getBounds(), ip);
+		} else {
+			Rectangle r = roi.getBounds();
+			if (r.width<1 || r.height<1)
+				profile = new double[0];  // e.g. while dragging a handle (live mode): empty, getPlot returns null
+			else if (averageHorizontally)
+				profile = getRowAverageProfile(r, cal, ip);
+			else
+				profile = getColumnAverageProfile(r, ip);
+		}
 		ip.setCalibrationTable(null);
 		ImageCanvas ic = imp.getCanvas();
 		if (ic!=null)
@@ -99,7 +104,7 @@ public class ProfilePlot {
 
 	/** Returns the size of the plot that createWindow() creates. */
 	public Dimension getPlotSize() {
-		if (profile==null) return null;
+		if (profile==null || profile.length==0) return null;
 		int width = (int)(profile.length*magnification);
 		int height = (int)(width*ASPECT_RATIO);
 		if (width<MIN_WIDTH) {
@@ -123,7 +128,7 @@ public class ProfilePlot {
 	}
 
 	public Plot getPlot() {
-		if (profile==null)
+		if (profile==null || profile.length==0)
 			return null;
 		String xLabel = "Distance ("+units+")";
   		int n = profile.length;
@@ -328,7 +333,7 @@ public class ProfilePlot {
 	}
 
 	void findMinAndMax() {
-		if (profile==null) return;
+		if (profile==null || profile.length==0) return;
 		double min = profile[0];
 		double max = profile[0];
 		double value;

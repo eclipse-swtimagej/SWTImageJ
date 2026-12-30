@@ -337,6 +337,11 @@ public class Channels extends PlugInDialog implements PlugIn, SelectionListener 
 							else
 								Recorder.record("Stack.setActiveChannels", str);
 						}
+					} else if(imp.isLockedByAnotherThread()) { // e.g. by a filter: no channel change
+						IJ.beep();
+						IJ.showStatus("Image is locked");
+						update(); // checkboxes back to the previous state
+						return;
 					} else {
 						imp.setPosition(i + 1, imp.getSlice(), imp.getFrame());
 						if(IJ.recording()) {

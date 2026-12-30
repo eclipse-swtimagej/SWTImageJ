@@ -2177,9 +2177,20 @@ public class Menus {
 		prefs.put(Prefs.MENU_SIZE, Integer.toString(fontSize));
 	}
 
+	/**
+	 * Rebuilds the menus (Help>Refresh Menus). Keeps the list of open windows in
+	 * the Window menu and the File>Open Recent items (also those of this session,
+	 * which are not saved in the preferences yet).
+	 */
 	public static void updateImageJMenus() {
 
 		Display.getDefault().syncExec(() -> {
+			String[] recentPaths = null;
+			if(openRecentMenu != null && !openRecentMenu.isDisposed()) {
+				recentPaths = new String[openRecentMenu.getItemCount()];
+				for(int i = 0; i < recentPaths.length; i++)
+					recentPaths[i] = openRecentMenu.getItem(i).getText();
+			}
 			ArrayList<MenuItemTempStorage> menuTempStack = new ArrayList<MenuItemTempStorage>();
 			Menu menu = getImageJMenu("Window");
 			/*
@@ -2218,6 +2229,15 @@ public class Menus {
 				item.setSelection(itStorage.selected);
 				item.setData("ActionCommand", itStorage.data);
 				item.addSelectionListener(ij);
+			}
+			if(recentPaths != null && openRecentMenu != null && !openRecentMenu.isDisposed()) {
+				for(org.eclipse.swt.widgets.MenuItem old : openRecentMenu.getItems())
+					old.dispose();
+				for(int i = 0; i < recentPaths.length; i++) {
+					org.eclipse.swt.widgets.MenuItem item = new org.eclipse.swt.widgets.MenuItem(openRecentMenu, SWT.PUSH);
+					item.setText(recentPaths[i]);
+					item.addSelectionListener(ij);
+				}
 			}
 			// IJ.runPlugIn("ij.plugin.ClassChecker", "");
 			IJ.showStatus("Menus updated: " + m.nPlugins + " commands, " + m.nMacros + " macros");

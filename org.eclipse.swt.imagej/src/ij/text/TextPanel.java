@@ -115,6 +115,9 @@ public class TextPanel implements AdjustmentListener, org.eclipse.swt.events.Mou
 	 */
 	public boolean isVisible() {
 
+		TextWindow tw = textWindow;
+		if(tw != null && tw.isProvidedView())
+			return true; // displayed in the view of a provider (see TextWindow.setViewProvider)
 		Display display = Display.getDefault();
 		boolean ui = display.getThread() == Thread.currentThread();
 		long now = System.currentTimeMillis();
@@ -254,6 +257,7 @@ public class TextPanel implements AdjustmentListener, org.eclipse.swt.events.Mou
 		resetSelection();
 		adjustHScroll();
 		tc.repaint();
+		notifyTableView(false);
 	}
 
 	/** Returns the column headings as a tab-delimited string. */
@@ -361,6 +365,7 @@ public class TextPanel implements AdjustmentListener, org.eclipse.swt.events.Mou
 		if(iColCount > 1 && iRowCount <= 10 && !columnsManuallyAdjusted)
 			iColWidth[0] = 0; // forces column width calculation
 		tc.repaint();
+		notifyTableView(false);
 	}
 
 	String getCell(int column, int row) {
@@ -913,6 +918,14 @@ public class TextPanel implements AdjustmentListener, org.eclipse.swt.events.Mou
 			return textWindow;
 	}
 
+	/* Informs the provider of a text displayed in a view (see TextWindow.setViewProvider) */
+	private void notifyTableView(boolean selection) {
+
+		TextWindow tw = textWindow;
+		if(tw != null)
+			tw.notifyProvider(selection);
+	}
+
 	void rename(String title2) {
 
 		ResultsTable rt2 = getOrCreateResultsTable();
@@ -948,6 +961,7 @@ public class TextPanel implements AdjustmentListener, org.eclipse.swt.events.Mou
 			tw.getShell().setText(title2);
 			title = title2;
 			rt2.show(title);
+			notifyTableView(false); // the new title
 		}
 		Menus.updateWindowMenuItem(title1, title2);
 		if(IJ.recording()) {
@@ -1085,9 +1099,16 @@ public class TextPanel implements AdjustmentListener, org.eclipse.swt.events.Mou
 		 * Clipboard clip = getToolkit().getSystemClipboard(); if (clip==null) return 0;
 		 * StringSelection cont = new StringSelection(s); clip.setContents(cont,this);
 		 */
-		org.eclipse.swt.dnd.Clipboard cb = new org.eclipse.swt.dnd.Clipboard(Display.getDefault());
-		TextTransfer textTransfer = TextTransfer.getInstance();
-		cb.setContents(new Object[]{s}, new Transfer[]{textTransfer});
+		if(s.length() > 0) { // SWT does not allow empty text; the clipboard only in the user interface thread (e.g. String.copyResults in macros)
+			Display.getDefault().syncExec(() -> {
+				org.eclipse.swt.dnd.Clipboard cb = new org.eclipse.swt.dnd.Clipboard(Display.getDefault());
+				try {
+					cb.setContents(new Object[]{s}, new Transfer[]{TextTransfer.getInstance()});
+				} finally {
+					cb.dispose();
+				}
+			});
+		}
 		if(s.length() > 0) {
 			IJ.showStatus((selEnd - selStart + 1) + " lines copied to clipboard");
 			// if (this.getParent() instanceof ImageJ)
@@ -1185,6 +1206,7 @@ public class TextPanel implements AdjustmentListener, org.eclipse.swt.events.Mou
 		selLine = -1;
 		adjustVScroll();
 		tc.repaint();
+		notifyTableView(false);
 	}
 
 	/** Deletes all the lines. */
@@ -1200,6 +1222,7 @@ public class TextPanel implements AdjustmentListener, org.eclipse.swt.events.Mou
 		selLine = -1;
 		adjustVScroll();
 		tc.repaint();
+		notifyTableView(false);
 	}
 
 	/** Selects all the lines in this TextPanel. */
@@ -1216,6 +1239,7 @@ public class TextPanel implements AdjustmentListener, org.eclipse.swt.events.Mou
 		tc.repaint();
 		selLine = -1;
 		showLinePos();
+		notifyTableView(true);
 	}
 
 	/** Clears the selection, if any. */
@@ -1227,6 +1251,7 @@ public class TextPanel implements AdjustmentListener, org.eclipse.swt.events.Mou
 		selLine = -1;
 		if(iRowCount > 0)
 			tc.repaint();
+		notifyTableView(true);
 	}
 
 	/** Creates a selection and insures it is visible. */
@@ -1262,6 +1287,7 @@ public class TextPanel implements AdjustmentListener, org.eclipse.swt.events.Mou
 			}
 		});
 		tc.repaint();
+		notifyTableView(true);
 	}
 
 	/*
@@ -1470,6 +1496,7 @@ public class TextPanel implements AdjustmentListener, org.eclipse.swt.events.Mou
 		if(vData != null) {
 			vData.setElementAt(s.toCharArray(), index);
 			tc.repaint();
+			notifyTableView(false);
 		}
 	}
 

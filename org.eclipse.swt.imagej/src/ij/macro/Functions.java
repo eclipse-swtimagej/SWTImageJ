@@ -8559,6 +8559,11 @@ public class Functions implements MacroConstants, Measurements {
 
 	private void waitUntilActivated(String title) {
 
+		Object table = WindowManager.getWindow(title);
+		if(table instanceof TextWindow && ((TextWindow)table).isProvidedView()) { // a text window displayed in a view: its window is not activated
+			WindowManager.setWindow(table);
+			return;
+		}
 		long start = System.currentTimeMillis();
 		while(true) {
 			IJ.wait(5);
@@ -8575,9 +8580,9 @@ public class Functions implements MacroConstants, Measurements {
 				// String title2 = frame!=null?frame.getTitle():null;
 				if(title.equals(title2[0]))
 					return;
-				if((System.currentTimeMillis() - start) > 200)
-					break;
 			}
+			if((System.currentTimeMillis() - start) > 200)
+				break; // also without a front window (previously an endless loop)
 		}
 	}
 
@@ -8587,7 +8592,10 @@ public class Functions implements MacroConstants, Measurements {
 			return;
 		Object frame = WindowManager.getWindow(title);
 		if(frame != null) {
-			if(frame instanceof Shell) {
+			if(frame instanceof TextWindow && ((TextWindow)frame).isProvidedView()) { // a text window displayed in a view
+				((TextWindow)frame).showWindow();
+				WindowManager.setWindow(frame);
+			} else if(frame instanceof Shell) {
 				((Shell)frame).setActive();
 				WindowManager.setWindow(frame);
 			} else if(frame instanceof WindowSwt) {

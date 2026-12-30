@@ -115,6 +115,9 @@ public class ProgressBar extends org.eclipse.swt.widgets.Canvas implements Paint
 			if(!dualDisplay)
 				slowX = progress;
 		}
+		ij.swt.ImageJHost host = ij.IJ.getHost();
+		if(host != null) // e.g., a progress display of the embedding application
+			host.showProgress(finished ? 1.0 : slowX);
 		if(!showInBatchMode && (batchMode || Interpreter.isBatchMode()))
 			return;
 		if(finished) {// clear the progress bar

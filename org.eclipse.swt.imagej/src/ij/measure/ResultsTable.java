@@ -1200,10 +1200,13 @@ public class ResultsTable implements Cloneable {
 			if (frame != null && frame instanceof TextWindow) {
 				win = (TextWindow) frame;
 				if (win != null) {
-					Display.getDefault().syncExec(() -> {
-						win.getShell().setVisible(true);
+					/* Not for a table displayed in a view: its rows are updated below */
+					if (!win.isProvidedView()) {
+						Display.getDefault().syncExec(() -> {
+							win.getShell().setVisible(true);
 
-					});
+						});
+					}
 					WindowManager.setWindow(frame);
 				}
 			} else {
@@ -1221,7 +1224,7 @@ public class ResultsTable implements Cloneable {
 				if (size() > 30 && width > 300)
 					height = 500;
 				String wtitle = windowTitle + (isResultsTable && showRowNumbers ? "(Results)" : "");
-				win = new TextWindow(wtitle, "", width, height);
+				win = TextWindow.newTableWindow(wtitle, width, height);
 				cloneNeeded = true;
 			}
 			tp = win.getTextPanel();

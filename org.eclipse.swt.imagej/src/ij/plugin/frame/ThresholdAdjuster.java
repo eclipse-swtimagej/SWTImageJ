@@ -102,7 +102,7 @@ public class ThresholdAdjuster extends PlugInDialog implements PlugIn, Measureme
 	boolean setButtonPressed;
 	boolean noReset = true;
 	boolean sixteenBit = false;
-	boolean enterPressed;
+	boolean textInputPending; // Enter or focus lost (e.g. Tab) in minLabel/maxLabel: updateLabels must not overwrite the input before doSet reads it
 	boolean windowActivated;
 	protected boolean selection;
 
@@ -272,7 +272,7 @@ public class ThresholdAdjuster extends PlugInDialog implements PlugIn, Measureme
 			minValue = minSlider.getSelection();
 		else
 			maxValue = maxSlider.getSelection();
-		enterPressed = false;
+		textInputPending = false;
 		notify();
 	}
 
@@ -312,9 +312,22 @@ public class ThresholdAdjuster extends PlugInDialog implements PlugIn, Measureme
 		notify();
 	}
 
+	/** Focus lost in minLabel or maxLabel (e.g., Tab or mouse click elsewhere): take the input, as with Enter */
 	public synchronized void focusLost(FocusEvent e) {
 
 		doSet = true;
+		textInputPending = true;
+		notify();
+	}
+
+	/** The SWT version: focus lost in minLabel or maxLabel, take the input, as with Enter */
+	@Override
+	public synchronized void focusLost(org.eclipse.swt.events.FocusEvent e) {
+
+		if(e.widget != minLabel && e.widget != maxLabel)
+			return;
+		doSet = true;
+		textInputPending = true;
 		notify();
 	}
 
@@ -339,7 +352,7 @@ public class ThresholdAdjuster extends PlugInDialog implements PlugIn, Measureme
 
 		if(e.keyCode == SWT.CR || e.keyCode == SWT.KEYPAD_CR) {
 			doSet = true;
-			enterPressed = true;
+			textInputPending = true;
 		} else if(e.keyCode == SWT.DOWN) {
 			if(e.getSource() == minLabel) {
 				minSlider.setSelection(minSlider.getSelection() - 1);
@@ -472,7 +485,9 @@ public class ThresholdAdjuster extends PlugInDialog implements PlugIn, Measureme
 		if(minMaxChange || id != previousImageID || type != previousImageType || imageWasUpdated || roiHashCode != previousRoiHashCode) {
 			minThreshold = ip.getMinThreshold();
 			maxThreshold = ip.getMaxThreshold();
-			boolean isThreshold = minThreshold != ImageProcessor.NO_THRESHOLD && ip.getCurrentColorModel() != ip.getColorModel(); // does not work???
+			// A threshold is visible if the LUT differs from the original one. Not so for 16 and 32-bit images
+			// in B&W mode: there, the thresholded pixels are shown without a LUT change.
+			boolean isThreshold = minThreshold != ImageProcessor.NO_THRESHOLD && (ip.getCurrentColorModel() != ip.getColorModel() || (not8Bits && ip.getLutUpdateMode() == ImageProcessor.BLACK_AND_WHITE_LUT));
 			if(not8Bits && minMaxChange && (!noReset || mode == OVER_UNDER)) {
 				double max1 = ip.getMax();
 				if(!windowActivated)
@@ -694,7 +709,7 @@ public class ThresholdAdjuster extends PlugInDialog implements PlugIn, Measureme
 	void updateLabels(ImagePlus imp, ImageProcessor ip) {
 
 		Display.getDefault().syncExec(() -> {
-			if(minLabel == null || maxLabel == null || enterPressed)
+			if(minLabel == null || maxLabel == null || textInputPending)
 				return;
 			double min = ip.getMinThreshold();
 			double max = ip.getMaxThreshold();
@@ -808,7 +823,7 @@ public class ThresholdAdjuster extends PlugInDialog implements PlugIn, Measureme
 			rawValuesSelection[0] = rawValues.getSelection();
 		});
 		ImageStatistics stats = plot.setHistogram(imp, entireStack(imp), rawValuesSelection[0]);
-		if(ip.getBitDepth() != 8 && entireStack(imp))
+		if(stats != null && ip.getBitDepth() != 8 && entireStack(imp))
 			ip.setMinAndMax(stats.min, stats.max);
 		updateScrollBars();
 		if(IJ.recording()) {
@@ -852,7 +867,7 @@ public class ThresholdAdjuster extends PlugInDialog implements PlugIn, Measureme
 				level1 = Tools.parseDouble(minLabel.getText(), level1);
 				level2 = Tools.parseDouble(maxLabel.getText(), level2);
 			}
-			enterPressed = false;
+			textInputPending = false;
 			if(calibrated) {
 				level1 = cal.getRawValue(level1);
 				level2 = cal.getRawValue(level2);
@@ -901,9 +916,21 @@ public class ThresholdAdjuster extends PlugInDialog implements PlugIn, Measureme
 		});
 	}
 
+	/**
+	 * Changes the display mode (Red, B&W, Over/Under). Uses the current threshold
+	 * of the image: it may have been set by a macro or plugin (e.g.
+	 * setAutoThreshold) after the last update.
+	 */
 	void changeState(ImagePlus imp, ImageProcessor ip) {
 
-		scaleUpAndSet(ip, minThreshold, maxThreshold);
+		double lower = ip.getMinThreshold();
+		if(lower != ImageProcessor.NO_THRESHOLD) {
+			double upper = ip.getMaxThreshold();
+			minThreshold = scaleDown(ip, lower);
+			maxThreshold = scaleDown(ip, upper);
+			ip.setThreshold(lower, upper, lutColor); // unscaled values, no rounding errors
+		} else
+			scaleUpAndSet(ip, minThreshold, maxThreshold);
 		updateScrollBars();
 	}
 
@@ -1298,6 +1325,8 @@ class ThresholdPlot extends org.eclipse.swt.widgets.Canvas implements Measuremen
 		ip.setRoi(roi);
 		if(stats == null)
 			stats = ip.getStats();
+		if(stats == null || stats.histogram == null)
+			return null; // e.g. the image has been closed in the meanwhile
 		if(IJ.debugMode)
 			IJ.log("  stats: " + stats);
 		int maxCount2 = 0; // number of pixels in 2nd-highest bin, used for y scale if mode is too high

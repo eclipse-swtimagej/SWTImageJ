@@ -390,6 +390,10 @@ public class HistogramWindow extends ImageWindow
 		 * are shown in the histogram, see HistogramCanvas)
 		 */
 		buttons.setLayout(new CenteredRowsLayout());
+		if(ij != null) {
+			for(org.eclipse.swt.widgets.Control c : buttons.getChildren())
+				c.addKeyListener(ij); // keyboard shortcuts also work when a button has the focus
+		}
 		/* A separate window: a little wider than an image window, so the buttons fit in one row */
 		if (shell != null && !shell.isDisposed()) {
 			org.eclipse.swt.graphics.Point size = shell.getSize();
@@ -559,6 +563,8 @@ public class HistogramWindow extends ImageWindow
 			int height) {
 
 		ImageProcessor ipSource = imp.getProcessor();
+		if (ipSource == null)
+			return; // source image closed in the meanwhile (live mode)
 		float[] pixels = null;
 		ImageProcessor ipRamp = null;
 		if (rgbMode >= INTENSITY1) {
@@ -1150,10 +1156,11 @@ public class HistogramWindow extends ImageWindow
 	public void run() {
 
 		while (true) {
+			ImagePlus srcImp = this.srcImp; // local copy: may become null (imageClosed) in another thread
 			if (doUpdate && srcImp != null) {
 				if (srcImp.getRoi() != null)
 					IJ.wait(50); // delay to make sure the roi has been updated
-				if (srcImp != null) {
+				if (srcImp.getProcessor() != null) { // not closed in the meanwhile
 					if (srcImp.getBitDepth() == 16 && ImagePlus.getDefault16bitRange() != 0)
 						showHistogram(srcImp, 256, 0, Math.pow(2, ImagePlus.getDefault16bitRange()) - 1);
 					else

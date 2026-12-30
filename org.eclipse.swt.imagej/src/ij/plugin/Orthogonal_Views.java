@@ -784,13 +784,18 @@ public class Orthogonal_Views implements PlugIn, org.eclipse.swt.events.MouseLis
 
 		ImageCanvas xyCanvas = imp.getCanvas();
 		startingSrcRect = (Rectangle)xyCanvas.getSrcRect().clone();
-
+		if(!e.getSource().equals(canvas) && imp.isLockedByAnotherThread()) { // xz or yz view would change the slice; not allowed
+			IJ.beep();
+			IJ.showStatus("Image is locked");
+		}
 	}
 
 	public void mouseDragged(org.eclipse.swt.events.MouseEvent e) {
 
 		if(IJ.spaceBarDown()) // scrolling?
 			return;
+		if(!e.getSource().equals(canvas) && imp.isLockedByAnotherThread())
+			return; // xz or yz view would change the slice; not allowed (see mousePressed)
 		if(e.getSource().equals(canvas)) {
 			crossLoc = canvas.getCursorLoc();
 		} else if(e.getSource().equals(xz_image.getCanvas())) {
@@ -883,8 +888,11 @@ public class Orthogonal_Views implements PlugIn, org.eclipse.swt.events.MouseLis
 			}
 		}
 		ImageStack is = imageStack;
-		if(is == null)
+		if(is == null) {
+			if(hyperstack && imp.getCompositeMode() == IJ.COMPOSITE && imp.isLockedByAnotherThread())
+				return; // getStack would have to change the position; try again at the next update
 			is = imageStack = getStack();
+		}
 		double arat = az / ax;
 		double brat = az / ay;
 		Point p = crossLoc;

@@ -1232,8 +1232,9 @@ public class PlotWindow extends ImageWindow implements ImageListener, ClipboardO
 		while(true) {
 			IJ.wait(50); // delay to make sure the roi has been updated
 			Plot plot = plotMaker != null ? plotMaker.getPlot() : null;
-			if(doUpdate && plot != null && plot.getNumPlotObjects() > 0) {
-				plot.useTemplate(this.plot, this.plot.templateFlags | Plot.COPY_SIZE | Plot.COPY_LABELS | Plot.COPY_AXIS_STYLE | Plot.COPY_CONTENTS_STYLE | Plot.COPY_LEGEND | Plot.COPY_EXTRA_OBJECTS);
+			Plot oldPlot = this.plot; // local copy: dispose (closing the window) sets it to null
+			if(doUpdate && plot != null && oldPlot != null && plot.getNumPlotObjects() > 0) {
+				plot.useTemplate(oldPlot, oldPlot.templateFlags | Plot.COPY_SIZE | Plot.COPY_LABELS | Plot.COPY_AXIS_STYLE | Plot.COPY_CONTENTS_STYLE | Plot.COPY_LEGEND | Plot.COPY_EXTRA_OBJECTS);
 				plot.setPlotMaker(plotMaker);
 				this.plot = plot;
 				((PlotCanvas)ic).setPlot(plot);

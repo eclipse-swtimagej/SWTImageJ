@@ -1105,8 +1105,21 @@ public class ImageWindow implements MouseWheelListener {
 			yloc = 0;
 		}
 		WindowManager.removeWindow(this);
-		if(ij != null && ij.quitting()) // this may help avoid thread deadlocks
+		if(ij != null && ij.quitting()) { // quitting: do not wait for the UI thread, this may help avoid thread deadlocks
+			Display display = Display.getDefault();
+			if(!display.isDisposed())
+				display.asyncExec(() -> { // the user may still cancel quitting at the next image ("save changes?")
+					if(embeddedParent == null) {
+						if(shell != null && !shell.isDisposed())
+							shell.dispose();
+					} else if(parentComposite != null && !parentComposite.isDisposed()) {
+						parentComposite.dispose();
+						if(!embeddedParent.isDisposed())
+							embeddedParent.layout();
+					}
+				});
 			return true;
+		}
 		Display.getDefault().syncExec(() -> {
 			Rectangle bounds = getBounds();
 			// dispose();

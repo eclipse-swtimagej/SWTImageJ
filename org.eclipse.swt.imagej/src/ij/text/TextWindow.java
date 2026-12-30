@@ -64,9 +64,213 @@ public class TextWindow implements WindowSwt, SelectionListener, ShellListener, 
 	/** Explicit font family chosen via the "Font..." picker, or null to use the Monospaced/Antialiased checkboxes. */
 	private String fontFamily;
 
+	/* The provider which displays text windows in views, or null (see setViewProvider) */
+	private static volatile TextWindowViewProvider viewProvider;
+	/* The titles of the table windows being created (see newTableWindow) */
+	private static final java.util.Set<String> tableTitles = java.util.concurrent.ConcurrentHashMap.newKeySet();
+	/* A window of a table (the "Results" or another ResultsTable) */
+	private volatile boolean tableWindow;
+	/* The text is displayed by the provider, this window is hidden */
+	private volatile boolean providedView;
+
 	public Shell getShell() {
 
 		return shell;
+	}
+
+	/**
+	 * Registers a provider which displays text windows (tables, the Log and other
+	 * text windows, see {@link TextWindowViewProvider#accepts}) in views instead
+	 * of in windows; null removes it. The open text windows move into the views of
+	 * the new provider or back into their windows. Without a provider (the
+	 * default) the text windows are displayed as usual. May be called from any
+	 * thread.
+	 */
+	public static void setViewProvider(TextWindowViewProvider provider) {
+
+		Display.getDefault().syncExec(() -> {
+			TextWindowViewProvider old = viewProvider;
+			if(old == provider)
+				return;
+			viewProvider = provider;
+			for(TextWindow win : openTextWindows()) {
+				if(win.providedView) {
+					win.providedView = false;
+					try {
+						old.closed(win);
+					} catch(RuntimeException e) {
+						e.printStackTrace();
+					}
+				}
+				win.placeView();
+			}
+		});
+	}
+
+	/**
+	 * Asks the registered provider again which open text windows it displays
+	 * (e.g., after a change of its options): windows no longer accepted are
+	 * displayed in their windows again, newly accepted windows move into the
+	 * views. May be called from any thread.
+	 */
+	public static void updateViewProvider() {
+
+		Display.getDefault().syncExec(() -> {
+			TextWindowViewProvider provider = viewProvider;
+			if(provider == null)
+				return;
+			for(TextWindow win : openTextWindows()) {
+				if(win.providedView) {
+					boolean keep;
+					try {
+						keep = provider.accepts(win);
+					} catch(RuntimeException e) {
+						e.printStackTrace();
+						keep = false;
+					}
+					if(keep)
+						continue;
+					win.providedView = false;
+					try {
+						provider.closed(win);
+					} catch(RuntimeException e) {
+						e.printStackTrace();
+					}
+				}
+				win.placeView();
+			}
+		});
+	}
+
+	/* The open text windows (in the UI thread) */
+	private static java.util.List<TextWindow> openTextWindows() {
+
+		java.util.List<TextWindow> list = new java.util.ArrayList<TextWindow>();
+		Object[] windows = WindowManager.getNonImageWindows();
+		if(windows != null) {
+			for(Object w : windows) {
+				if(w instanceof TextWindow win && !win.isClosed())
+					list.add(win);
+			}
+		}
+		return list;
+	}
+
+	/* Displays this window in the view of the provider or in its window (UI thread) */
+	private void placeView() {
+
+		if(!useProvider())
+			shell.setVisible(true); // in its window
+		else if(shell.isVisible())
+			shell.setVisible(false); // moved into the view
+	}
+
+	/** Returns the provider which displays text windows in views, or null. */
+	public static TextWindowViewProvider getViewProvider() {
+
+		return viewProvider;
+	}
+
+	/**
+	 * Creates the window of a table (a ResultsTable): displayed by the provider
+	 * if one is registered and accepts it (see setViewProvider), otherwise as
+	 * usual.
+	 */
+	public static TextWindow newTableWindow(String title, int width, int height) {
+
+		tableTitles.add(title);
+		try {
+			return new TextWindow(title, "", width, height);
+		} finally {
+			tableTitles.remove(title);
+		}
+	}
+
+	/**
+	 * Returns true if this is the window of a table (created by newTableWindow, or
+	 * with a ResultsTable). Text windows with column headings may be tables too
+	 * (see TextPanel.getColumnHeadings).
+	 */
+	public boolean isTable() {
+
+		return tableWindow || (textPanel != null && textPanel.getResultsTable() != null);
+	}
+
+	/*
+	 * Lets the provider display this text window if it accepts it (in the user
+	 * interface thread). Returns true if the provider displays it.
+	 */
+	private boolean useProvider() {
+
+		TextWindowViewProvider provider = viewProvider;
+		if(provider == null)
+			return false;
+		try {
+			if(!provider.accepts(this))
+				return false;
+			providedView = true;
+			provider.show(this);
+			provider.changed(this);
+			return true;
+		} catch(RuntimeException e) {
+			/* A failing provider: the text stays in its window */
+			e.printStackTrace();
+			providedView = false;
+			return false;
+		}
+	}
+
+	/**
+	 * Returns true if this text window is displayed in the view of a provider (see
+	 * setViewProvider); then this window is hidden.
+	 */
+	public boolean isProvidedView() {
+
+		return providedView && viewProvider != null;
+	}
+
+	/** Returns true if this window has been closed. */
+	public boolean isClosed() {
+
+		return shell == null || shell.isDisposed();
+	}
+
+	/**
+	 * Shows this window, or the view of the text if it is displayed by a provider.
+	 */
+	public void showWindow() {
+
+		TextWindowViewProvider provider = viewProvider;
+		if(providedView && provider != null) {
+			try {
+				provider.show(this);
+				return;
+			} catch(RuntimeException e) {
+				e.printStackTrace();
+			}
+		}
+		Display.getDefault().syncExec(() -> {
+			if(!isClosed()) {
+				shell.setVisible(true);
+				shell.setActive();
+			}
+		});
+	}
+
+	/* Called by the TextPanel when the text or its selection has changed (any thread) */
+	void notifyProvider(boolean selection) {
+
+		TextWindowViewProvider provider = viewProvider;
+		if(!providedView || provider == null)
+			return;
+		try {
+			if(selection)
+				provider.selectionChanged(this);
+			else
+				provider.changed(this);
+		} catch(RuntimeException e) {
+			e.printStackTrace();
+		}
 	}
 
 	/**
@@ -164,6 +368,7 @@ public class TextWindow implements WindowSwt, SelectionListener, ShellListener, 
 			 */
 		}
 		shell.addFocusListener(TextWindow.this);
+		tableWindow = tableTitles.contains(title);
 		String title2 = getTitle();
 		isResultsTable = title2.equals("Results");
 		if(!isResultsTable && title2.endsWith("(Results)")) {
@@ -194,7 +399,7 @@ public class TextWindow implements WindowSwt, SelectionListener, ShellListener, 
 			w = width;
 			h = height;
 		}
-		if(loc != null && w > 0 && h > 0) {
+		if(loc != null && w > 0 && h > 0 && !nearlyFillsScreen(loc, w, h)) {
 			shell.setSize(w, h);
 			shell.setLocation(loc);
 		} else {
@@ -202,7 +407,28 @@ public class TextWindow implements WindowSwt, SelectionListener, ShellListener, 
 			if(!IJ.debugMode)
 				GUI.centerOnImageJScreen(shell);
 		}
-		shell.setVisible(true);
+		/* A text displayed by a provider: the window stays hidden */
+		if(!useProvider())
+			shell.setVisible(true);
+	}
+
+	/**
+	 * Returns true if a saved window size would (nearly) fill the monitor at the
+	 * saved location, e.g. the size of a window that was maximized when it was
+	 * closed. Then the default size is used instead.
+	 */
+	private boolean nearlyFillsScreen(org.eclipse.swt.graphics.Point loc, int w, int h) {
+
+		Display display = shell.getDisplay();
+		org.eclipse.swt.graphics.Rectangle area = display.getPrimaryMonitor().getClientArea();
+		for(org.eclipse.swt.widgets.Monitor monitor : display.getMonitors()) {
+			org.eclipse.swt.graphics.Rectangle r = monitor.getClientArea();
+			if(r.contains(loc)) {
+				area = r;
+				break;
+			}
+		}
+		return w >= 0.85 * area.width && h >= 0.85 * area.height;
 	}
 
 	/**
@@ -231,7 +457,8 @@ public class TextWindow implements WindowSwt, SelectionListener, ShellListener, 
 				// Changed for SWT!
 				WindowManager.addWindow(this);
 				shell.setSize(width, height);
-				shell.setVisible(true);
+				if(!useProvider()) // a text displayed by a provider: the window stays hidden
+					shell.setVisible(true);
 				WindowManager.setWindow(this);
 			} else
 				close();
@@ -252,7 +479,7 @@ public class TextWindow implements WindowSwt, SelectionListener, ShellListener, 
 		m.setMenu(filemenu);
 		org.eclipse.swt.widgets.MenuItem mit = new org.eclipse.swt.widgets.MenuItem(filemenu, SWT.PUSH);
 		mit.setText("Save As...");
-		mit.setAccelerator('s');
+		mit.setAccelerator(SWT.MOD1 | 'S');
 		mit.addSelectionListener(this);
 		if(isResultsTable) {
 			org.eclipse.swt.widgets.MenuItem renameItem = new org.eclipse.swt.widgets.MenuItem(filemenu, SWT.PUSH);
@@ -273,11 +500,11 @@ public class TextWindow implements WindowSwt, SelectionListener, ShellListener, 
 		edit.addSelectionListener(this);
 		org.eclipse.swt.widgets.MenuItem cutItem = new org.eclipse.swt.widgets.MenuItem(editmenu, SWT.PUSH);
 		cutItem.setText("Cut");
-		cutItem.setAccelerator('x');
+		cutItem.setAccelerator(SWT.MOD1 | 'X');
 		cutItem.addSelectionListener(this);
 		org.eclipse.swt.widgets.MenuItem copyItem = new org.eclipse.swt.widgets.MenuItem(editmenu, SWT.PUSH);
 		copyItem.setText("Copy");
-		copyItem.setAccelerator('c');
+		copyItem.setAccelerator(SWT.MOD1 | 'C');
 		copyItem.addSelectionListener(this);
 		// m.add(new org.eclipse.swt.widgets.MenuItem("Copy", new
 		// MenuShortcut(KeyEvent.VK_C)));
@@ -288,20 +515,20 @@ public class TextWindow implements WindowSwt, SelectionListener, ShellListener, 
 		// m.add(new org.eclipse.swt.widgets.MenuItem("Clear"));
 		org.eclipse.swt.widgets.MenuItem selectAllItem = new org.eclipse.swt.widgets.MenuItem(editmenu, SWT.PUSH);
 		selectAllItem.setText("Select All");
-		selectAllItem.setAccelerator('a');
+		selectAllItem.setAccelerator(SWT.MOD1 | 'A');
 		selectAllItem.addSelectionListener(this);
 		// m.add(new org.eclipse.swt.widgets.MenuItem("Select All", new
 		// MenuShortcut(KeyEvent.VK_A)));
 		new org.eclipse.swt.widgets.MenuItem(editmenu, SWT.SEPARATOR);
 		org.eclipse.swt.widgets.MenuItem findItem = new org.eclipse.swt.widgets.MenuItem(editmenu, SWT.PUSH);
 		findItem.setText("Find...");
-		findItem.setAccelerator('f');
+		findItem.setAccelerator(SWT.MOD1 | 'F');
 		findItem.addSelectionListener(this);
 		// m.add(new org.eclipse.swt.widgets.MenuItem("Find...", new
 		// MenuShortcut(KeyEvent.VK_F)));
 		org.eclipse.swt.widgets.MenuItem findNextItem = new org.eclipse.swt.widgets.MenuItem(editmenu, SWT.PUSH);
 		findNextItem.setText("Find Next");
-		findNextItem.setAccelerator('x');
+		findNextItem.setAccelerator(SWT.MOD1 | 'G');
 		findNextItem.addSelectionListener(this);
 		// m.add(new org.eclipse.swt.widgets.MenuItem("Find Next", new
 		// MenuShortcut(KeyEvent.VK_G)));
@@ -620,15 +847,19 @@ public class TextWindow implements WindowSwt, SelectionListener, ShellListener, 
 					return;
 				}
 				IJ.setTextPanel(null);
-				Prefs.saveLocation(LOC_KEY, shell.getLocation());
-				org.eclipse.swt.graphics.Point d = shell.getSize();
-				Prefs.set(WIDTH_KEY, d.x);
-				Prefs.set(HEIGHT_KEY, d.y);
+				if(!providedView && !shell.getMaximized() && !shell.getFullScreen()) { // not the size of a maximized (or hidden) window
+					Prefs.saveLocation(LOC_KEY, shell.getLocation());
+					org.eclipse.swt.graphics.Point d = shell.getSize();
+					Prefs.set(WIDTH_KEY, d.x);
+					Prefs.set(HEIGHT_KEY, d.y);
+				}
 			} else if(shell.getText().equals("Log")) {
-				Prefs.saveLocation(LOG_LOC_KEY, shell.getLocation());
-				org.eclipse.swt.graphics.Point d = shell.getSize();
-				Prefs.set(LOG_WIDTH_KEY, d.x);
-				Prefs.set(LOG_HEIGHT_KEY, d.y);
+				if(!shell.getMaximized() && !shell.getFullScreen()) { // not the size of a maximized window
+					Prefs.saveLocation(LOG_LOC_KEY, shell.getLocation());
+					org.eclipse.swt.graphics.Point d = shell.getSize();
+					Prefs.set(LOG_WIDTH_KEY, d.x);
+					Prefs.set(LOG_HEIGHT_KEY, d.y);
+				}
 				IJ.setDebugMode(false);
 				IJ.log("\\Closed");
 				IJ.notifyEventListeners(IJEventListener.LOG_WINDOW_CLOSED);
@@ -646,6 +877,15 @@ public class TextWindow implements WindowSwt, SelectionListener, ShellListener, 
 			disposeFont();
 			shell.dispose();
 			textPanel.flush();
+			TextWindowViewProvider provider = viewProvider;
+			if(providedView && provider != null) {
+				providedView = false;
+				try {
+					provider.closed(TextWindow.this);
+				} catch(RuntimeException e) {
+					e.printStackTrace();
+				}
+			}
 		});
 	}
 
