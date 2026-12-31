@@ -135,6 +135,8 @@ public class Toolbar extends org.eclipse.swt.widgets.Canvas implements PaintList
 	private int lineType = LINE;
 	private static boolean legacyMode;
 	private static double dscale = 1.0;
+	/* The scale of the drawing (see setScale): the tools are drawn with a transform, the mouse positions are divided */
+	private static double zoom = 1.0;
 	private static int scale = 1;
 	private static int buttonWidth;
 	private static int buttonHeight;
@@ -250,15 +252,30 @@ public class Toolbar extends org.eclipse.swt.widgets.Canvas implements PaintList
 			}
 			if (vertical) {
 				/* Centered (e.g. in a wider view) with the same margin left and right */
-				gd.widthHint = ps.width;
-				gd.heightHint = ps.height;
+				gd.widthHint = scaledSize().width;
+				gd.heightHint = scaledSize().height;
 				gd.horizontalAlignment = SWT.CENTER;
 			} else {
 				gd.widthHint = defaultWidthHint;
 				gd.horizontalAlignment = defaultAlignment;
-				gd.heightHint = extraHeight > 0 ? Math.max(defaultHeightHint, buttonHeight + 1) : defaultHeightHint;
+				int h = extraHeight > 0 ? Math.max(defaultHeightHint, buttonHeight + 1) : defaultHeightHint;
+				gd.heightHint = h > 0 ? (int) Math.ceil(h * zoom) : h;
 			}
 		}
+	}
+
+	/* The size of the toolbar on the screen (the drawing scaled, see setScale) */
+	private Dimension scaledSize() {
+
+		if (ps == null)
+			return new Dimension(0, 0);
+		return new Dimension((int) Math.ceil(ps.width * zoom), (int) Math.ceil(ps.height * zoom));
+	}
+
+	/* The height of the standalone window (fixed, the toolbar scaled) */
+	private static int windowHeight() {
+
+		return 130 + (int) Math.round(buttonHeight * (zoom - 1));
 	}
 
 	/* The size of the vertical toolbar: the built-in tools, the gap and the custom tools in rows */
@@ -294,6 +311,9 @@ public class Toolbar extends org.eclipse.swt.widgets.Canvas implements PaintList
 	/* The tool at a position of the toolbar, -1 in the gap (or outside of the buttons of the vertical toolbar) */
 	private int toolAt(int x, int y) {
 
+		/* The position in the drawing (see setScale) */
+		x = (int) Math.floor(x / zoom);
+		y = (int) Math.floor(y / zoom);
 		if (!vertical)
 			return inGap(x) ? -1 : toolID(x);
 		if (x < 0 || y < 0)
@@ -342,6 +362,27 @@ public class Toolbar extends org.eclipse.swt.widgets.Canvas implements PaintList
 		Toolbar.vertical = vertical;
 		Prefs.set(VERTICAL, vertical);
 		layoutChanged();
+	}
+
+	/**
+	 * Draws the toolbar in a larger (or smaller) size, e.g. 1.5 for tools 1.5 times
+	 * as large (0.5 to 4, default 1). The tools are drawn as vectors, so they are
+	 * sharp in every scale. Not stored in the preferences (independent of the GUI
+	 * scale of the preferences, which also changes the dialogs).
+	 */
+	public static void setScale(double scale) {
+
+		double s = Double.isFinite(scale) ? Math.max(0.5, Math.min(4, scale)) : 1;
+		if (Math.abs(s - zoom) < 1e-6)
+			return;
+		zoom = s;
+		layoutChanged();
+	}
+
+	/** The scale of the toolbar drawing (see setScale). */
+	public static double getScale() {
+
+		return zoom;
 	}
 
 	/**
@@ -414,7 +455,7 @@ public class Toolbar extends org.eclipse.swt.widgets.Canvas implements PaintList
 				shell.setSize(shell.computeSize(SWT.DEFAULT, SWT.DEFAULT));
 			else {
 				shell.pack();
-				shell.setSize(ps.width + 30, 130);
+				shell.setSize(scaledSize().width + 30, windowHeight());
 			}
 		}
 	}
@@ -1167,24 +1208,19 @@ public class Toolbar extends org.eclipse.swt.widgets.Canvas implements PaintList
 	}
 
 	/*
-	 * The dark colors of the macro tool icons (e.g., dark blue) are hardly visible
-	 * on a dark toolbar: lighter with the same hue!
+	 * Changed for SWT: in the dark mode the colors of the macro tool icons are
+	 * drawn in the gray of the built-in tools. Dark colors (the strokes, e.g. dark
+	 * blue) get the tool color, light colors (e.g. white details) go toward the
+	 * background, as in the light mode.
 	 */
-	private static Color onDark(Color c) {
+	private Color onDark(Color c) {
 
+		Color tool = toolColor != null ? toolColor : new Color(200, 200, 200);
+		Color back = gray != null ? gray : new Color(50, 50, 50);
 		double luminance = 0.299 * c.getRed() + 0.587 * c.getGreen() + 0.114 * c.getBlue();
-		if (luminance >= 110)
-			return c;
-		float[] hsb = Color.RGBtoHSB(c.getRed(), c.getGreen(), c.getBlue(), null);
-		float brightness = Math.max(hsb[2], 0.92f);
-		/* Less saturated until it is light enough (a saturated blue stays dark) */
-		Color result = c;
-		for (float saturation = hsb[1] * 0.75f; saturation >= 0; saturation -= 0.05f) {
-			result = Color.getHSBColor(hsb[0], saturation, brightness);
-			if (0.299 * result.getRed() + 0.587 * result.getGreen() + 0.114 * result.getBlue() >= 130)
-				break;
-		}
-		return result;
+		/* Up to a luminance of 55 the tool color, white the background */
+		double t = Math.min(1, (255 - luminance) / 200);
+		return new Color((int) Math.round(back.getRed() + (tool.getRed() - back.getRed()) * t), (int) Math.round(back.getGreen() + (tool.getGreen() - back.getGreen()) * t), (int) Math.round(back.getBlue() + (tool.getBlue() - back.getBlue()) * t));
 	}
 
 	void drawIcon(GC gc, int tool, int x, int y) {
@@ -1523,7 +1559,20 @@ public class Toolbar extends org.eclipse.swt.widgets.Canvas implements PaintList
 		GC gc = e.gc;
 		/* the stroke of a new Graphics2D */
 		GCDraw.setStroke(gc, new BasicStroke());
-		drawButtons(gc);
+		if (zoom == 1.0) {
+			drawButtons(gc);
+			return;
+		}
+		/* The drawing in the scale (vectors: sharp) */
+		org.eclipse.swt.graphics.Transform t = new org.eclipse.swt.graphics.Transform(gc.getDevice());
+		try {
+			t.scale((float) zoom, (float) zoom);
+			gc.setTransform(t);
+			drawButtons(gc);
+		} finally {
+			gc.setTransform(null);
+			t.dispose();
+		}
 
 	}
 
@@ -2630,7 +2679,7 @@ public class Toolbar extends org.eclipse.swt.widgets.Canvas implements PaintList
 			}
 			/* Using fixed values for SWT. Only the width is calculated + 30 px! */
 			if (shell != null && !shell.isDisposed()) {
-				shell.setSize(ps.width + 30, 130);
+				shell.setSize(scaledSize().width + 30, windowHeight());
 				redraw();
 				shell.layout();
 				notifyLayoutListeners();
@@ -2779,12 +2828,12 @@ public class Toolbar extends org.eclipse.swt.widgets.Canvas implements PaintList
 
 	public Dimension getPreferredSize() {
 
-		return ps;
+		return scaledSize();
 	}
 
 	public Dimension getMinimumSize() {
 
-		return ps;
+		return scaledSize();
 	}
 
 	public void mouseMoved(org.eclipse.swt.events.MouseEvent e) {
@@ -2830,7 +2879,7 @@ public class Toolbar extends org.eclipse.swt.widgets.Canvas implements PaintList
 			}
 			/* Using fixed values for SWT. Only the width is calculated + 30 px! */
 			if (shell != null && !shell.isDisposed()) {
-				shell.setSize(ps.width + 30, 130);
+				shell.setSize(scaledSize().width + 30, windowHeight());
 				shell.layout();
 				notifyLayoutListeners();
 			}
