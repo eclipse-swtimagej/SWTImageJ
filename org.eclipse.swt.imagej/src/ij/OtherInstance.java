@@ -22,19 +22,30 @@ import java.util.Properties;
 
 import ij.io.OpenDialog;
 import ij.io.Opener;
+import ij.io.RestrictedObjectInputStream;
 
 /*
  * This class tries to contact another instance on the same machine, started
  * by the current user.  If such an instance is found, the arguments are
  * sent to that instance.  If no such an instance is found, listen for clients.
  *
- * No need for extra security, as the stub (and its serialization) contain
- * a hard-to-guess hash code.
+ * The stub (and its serialization) contains a hard-to-guess hash code. It is
+ * saved in a directory of the current user, since other users must neither be
+ * able to read it nor to replace it. Only connections from the same machine
+ * are accepted.
  *
  *	@author Johannes Schindelin
  */
 public class OtherInstance {
 	private static final String DELIMETER = "~!~"; // Separates macro name and argument
+
+	/** The classes accepted when reading the stub file */
+	private static final String[] STUB_CLASSES = {
+		"java.rmi.Remote", "ij.OtherInstance$ImageJInstance",	// interfaces of the stub
+		"java.lang.reflect.Proxy", "java.rmi.server.RemoteObject",
+		"java.rmi.server.RemoteObjectInvocationHandler",
+		"ij.OtherInstance$LoopbackClientSocketFactory"
+	};
 
 	interface ImageJInstance extends Remote {
 		void sendArgument(String arg) throws RemoteException;
@@ -70,18 +81,29 @@ public class OtherInstance {
 		}
 	}
 
+	/** Returns the directory for the stub file, which is in the user's home directory. Prefs.getPrefsDir()
+	 *  is not suitable; it may return the current directory or the ImageJ directory. */
+	private static File getStubDirectory() {
+		String home = System.getProperty("user.home");
+		return new File(home, IJ.isMacOSX()?"Library/Preferences":".imagej");
+	}
+
 	public static String getStubPath() {
 		String display = System.getenv("DISPLAY");
 		if (display!=null) {
 			display = display.replace(':', '_');
 			display = display.replace('/', '_');
 		}
-		String tmpDir = System.getProperty("java.io.tmpdir");
-		tmpDir = IJ.addSeparator(tmpDir);
-		return tmpDir + "ImageJ-"
-			+ System.getProperty("user.name") + "-"
+		String host = "";
+		try { // the home directory may be shared by several machines
+			host = InetAddress.getLocalHost().getHostName() + "-";
+		} catch (IOException e) { /* ignore */ }
+		String name = "ImageJ-"
+			+ System.getProperty("user.name") + "-" + host
 			+ (display == null ? "" : display + "-")
 			+ ImageJ.getPort() + ".stub";
+		name = name.replaceAll("[^\\w.\\-]", "_");
+		return new File(getStubDirectory(), name).getPath();
 	}
 
 	public static void makeFilePrivate(String path) {
@@ -125,9 +147,13 @@ public class OtherInstance {
 		String file = getStubPath();
 		try {
 			FileInputStream in = new FileInputStream(file);
-			ObjectInputStream objectInputStream = new ObjectInputStream(in);
-			ImageJInstance instance = (ImageJInstance) objectInputStream.readObject();
-			in.close();
+			ImageJInstance instance = null;
+			try {
+				ObjectInputStream ois = new RestrictedObjectInputStream(in, STUB_CLASSES);
+				instance = (ImageJInstance)ois.readObject();
+			} finally {
+				in.close();
+			}
 			if (instance==null)
 				return false;
 			instance.sendArgument("user.dir "+System.getProperty("user.dir"));
@@ -174,8 +200,7 @@ public class OtherInstance {
 	static Implementation implementation;
 
 	public static void startServer() {
-		/* with remote control (opt-in): connections from this computer only */
-		startServer(Boolean.getBoolean("swtimagej.remote"));
+		startServer(true);
 	}
 
 	/**
@@ -184,8 +209,9 @@ public class OtherInstance {
 	 * if the server already runs.
 	 *
 	 * @param localOnly
-	 *            accept connections from this computer only (the server socket
-	 *            is bound to the loopback address)
+	 *            not used: as in ImageJ 1.54v2 only connections from this
+	 *            computer are accepted (the server socket is bound to the
+	 *            loopback address)
 	 */
 	public static synchronized void startServer(boolean localOnly) {
 		if (stub!=null)
@@ -194,18 +220,31 @@ public class OtherInstance {
 			System.err.println("OtherInstance: starting server");
 		try {
 			implementation = new Implementation();
-			if (localOnly)
-				stub = (ImageJInstance)UnicastRemoteObject.exportObject(implementation, 0, new LoopbackClientSocketFactory(), new LoopbackServerSocketFactory());
-			else
-				stub = (ImageJInstance)UnicastRemoteObject.exportObject(implementation, 0);
+			stub = (ImageJInstance)UnicastRemoteObject.exportObject(implementation, 0, new LoopbackClientSocketFactory(), new LoopbackServerSocketFactory());
 
 			// Write serialized object
-			String path = getStubPath();
-			FileOutputStream out = new FileOutputStream(path);
-			makeFilePrivate(path);
-			ObjectOutputStream objectOutputStream = new ObjectOutputStream(out);
-			objectOutputStream.writeObject(stub);
-			out.close();
+			File file = new File(getStubPath());
+			File dir = file.getParentFile();
+			if (!dir.exists())
+				dir.mkdirs();
+			// The file gets its final name when it is private and complete
+			File tmpFile = File.createTempFile("ImageJ-", ".tmp", dir);
+			try {
+				FileOutputStream out = new FileOutputStream(tmpFile);
+				try {
+					makeFilePrivate(tmpFile.getPath());
+					ObjectOutputStream oos = new ObjectOutputStream(out);
+					oos.writeObject(stub);
+					oos.flush();
+				} finally {
+					out.close();
+				}
+				if (!tmpFile.renameTo(file))
+					throw new IOException("Cannot create "+file);
+				file.deleteOnExit();
+			} finally {
+				tmpFile.delete(); // does nothing if renamed
+			}
 
 			if (IJ.debugMode)
 				System.err.println("OtherInstance: server ready");

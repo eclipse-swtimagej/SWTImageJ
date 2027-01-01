@@ -25,6 +25,7 @@ import ij.ImagePlus;
 import ij.Prefs;
 import ij.Undo;
 import ij.WindowManager;
+import ij.io.RestrictedObjectInputStream;
 import ij.macro.Interpreter;
 import ij.measure.Calibration;
 import ij.measure.Measurements;
@@ -54,6 +55,14 @@ import ij.util.Tools;
  *         high-resolution, serialization)
  */
 public class Plot implements Cloneable {
+
+	/** The classes accepted when reading a serialized plot (in addition to Strings and arrays of numbers).
+	 *  This list must be extended if fields with other classes are added to PlotProperties or PlotObject. */
+	private static final String[] SERIALIZED_CLASSES = {
+		"ij.gui.PlotProperties", "ij.gui.PlotObject",
+		"java.util.Vector", "java.util.ArrayList", "[Ljava.lang.Object;",
+		"java.awt.Color", "java.awt.SystemColor", "javax.swing.plaf.ColorUIResource"
+	};
 
 	/** Text justification. */
 	public static final int LEFT = ImageProcessor.LEFT_JUSTIFY, CENTER = ImageProcessor.CENTER_JUSTIFY,
@@ -410,7 +419,8 @@ public class Plot implements Cloneable {
 	 * displayed is not modified.
 	 */
 	public Plot(ImagePlus imp, InputStream is) throws IOException, ClassNotFoundException {
-		ObjectInputStream in = new ObjectInputStream(is);
+		//the stream may come from an untrusted image file, so don't accept other classes
+		ObjectInputStream in = new RestrictedObjectInputStream(is, SERIALIZED_CLASSES);
 		pp = (PlotProperties) in.readObject();
 		allPlotObjects = (Vector<PlotObject>) in.readObject();
 		in.close();

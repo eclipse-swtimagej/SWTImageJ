@@ -1148,6 +1148,7 @@ public class Opener {
 			// new StackProcessor(stack, stack.getProcessor(1)).invert();
 			ImagePlus imp = new ImagePlus(fi.fileName, stack);
 			new FileOpener(fi).setCalibration(imp);
+			new FileOpener(fi).setStackMetadata(imp);
 			imp.setFileInfo(fi);
 			if (fi.info != null)
 				imp.setProperty("Info", fi.info);
